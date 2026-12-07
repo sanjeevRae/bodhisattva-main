@@ -63,9 +63,12 @@ function loadTurnstileScript(): Promise<void> {
 export function TurnstileWidget({
   onToken,
   resetSignal,
+  action = "contact",
 }: {
   onToken: (token: string | null) => void;
   resetSignal: number;
+  /** Turnstile action name; the server verifies it matches the form. */
+  action?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -81,7 +84,7 @@ export function TurnstileWidget({
         if (cancelled || !containerRef.current || !window.turnstile) return;
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: TURNSTILE_SITE_KEY,
-          action: "contact",
+          action,
           callback: (token) => onTokenRef.current(token),
           "expired-callback": () => onTokenRef.current(null),
           "error-callback": () => onTokenRef.current(null),
@@ -113,5 +116,5 @@ export function TurnstileWidget({
   }, [resetSignal]);
 
   if (!TURNSTILE_SITE_KEY) return null;
-  return <div ref={containerRef} className="cf-turnstile" data-action="contact" />;
+  return <div ref={containerRef} className="cf-turnstile" data-action={action} />;
 }

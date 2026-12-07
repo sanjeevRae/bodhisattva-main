@@ -26,6 +26,7 @@ import AccountPage from "./pages/AccountPage";
 import AccountOrdersPage from "./pages/AccountOrdersPage";
 import AccountAddressesPage from "./pages/AccountAddressesPage";
 import CheckoutPage from "./pages/CheckoutPage";
+import PlanVisitPage from "./pages/PlanVisitPage";
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -92,6 +93,7 @@ function Shell() {
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
                 <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
                 <Route path="/checkout" element={<CheckoutPage />} />
+        <Route path="/plan-visit" element={<PlanVisitPage />} />
                 <Route path="/account" element={<AccountPage />} />
                 <Route path="/account/orders" element={<AccountOrdersPage />} />
                 <Route path="/account/addresses" element={<AccountAddressesPage />} />

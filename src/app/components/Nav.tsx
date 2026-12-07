@@ -33,7 +33,11 @@ export default function Nav({ dark, onToggleDark }: {
   const [siteName, setSiteName] = useState("Bodhisattva");
   const [siteTagline, setSiteTagline] = useState("Museum & Art Gallery");
   const [planVisitLabel, setPlanVisitLabel] = useState("Plan Visit");
-  const [planVisitPath, setPlanVisitPath] = useState<string>(pagePaths.museum);
+  // PLAN VISIT opens the booking page (migration 0028). The label
+  // stays settings-driven (plan_visit_link); the path is the booking
+  // route — robust even when the setting is absent or still links
+  // the old Museum page slug.
+  const [planVisitPath] = useState<string>("/plan-visit");
   const location = useLocation();
   // pageFromPath defaults unknown paths to "home" — fine for CMS slugs,
   // but the Phase 6 routes (/login, /checkout, /account…) are not CMS
@@ -74,9 +78,6 @@ export default function Nav({ dark, onToggleDark }: {
         setSiteTagline(settingString(settings, "site_tagline", "Museum & Art Gallery"));
         const planVisit = settings.plan_visit_link as CmsLinkRef | undefined;
         if (planVisit?.label) setPlanVisitLabel(planVisit.label);
-        if (planVisit?.pageSlug && planVisit.pageSlug in pagePaths) {
-          setPlanVisitPath(pagePaths[planVisit.pageSlug as Page]);
-        }
       })
       .catch(() => { /* keep the initial values */ });
     return () => {
