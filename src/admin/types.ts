@@ -166,6 +166,8 @@ export interface PageMeta {
   pageSize: number;
   total: number;
   totalPages: number;
+  /** Visits list only: people across the whole filtered set. */
+  totalPeople?: number;
 }
 
 /** Plan Visit booking (migration 0028) — mirrors the server view. */
@@ -176,7 +178,8 @@ export interface VisitBooking {
   visitorType: string;
   visitorCount: number;
   fullName: string;
-  email: string;
+  /** Null for desk bookings taken without an email address. */
+  email: string | null;
   phone: string;
   guideRequested: boolean;
   unitPrice: string;
@@ -186,9 +189,48 @@ export interface VisitBooking {
   paymentStatus: string;
   checkedInAt: string | null;
   checkedInBy: number | null;
+  /** Admin who took a desk booking; null for website bookings. */
+  createdBy: number | null;
   notes: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Ticketing stats (migration 0029) — mirrors the server view. */
+export interface VisitStats {
+  today: string;
+  expectedToday: { bookings: number; people: number };
+  checkedInToday: { bookings: number; people: number };
+  unpaidToday: { bookings: number; people: number; amount: string };
+  next7Days: { bookings: number; people: number };
+  allTime: { bookings: number; people: number };
+}
+
+/** Desk create / edit payloads for visit bookings. */
+export interface VisitBookingInput {
+  fullName: string;
+  phone: string;
+  email?: string;
+  visitDate: string;
+  visitorType: "INDIVIDUAL" | "GROUP";
+  visitorCount: number;
+  guideRequested: boolean;
+  notes?: string;
+  paymentStatus?: "UNPAID" | "PAID" | "WAIVED";
+  sendEmail?: boolean;
+  allowDateOverride?: boolean;
+}
+
+export interface VisitBookingPatch {
+  fullName?: string;
+  phone?: string;
+  email?: string;
+  notes?: string;
+  visitDate?: string;
+  visitorType?: "INDIVIDUAL" | "GROUP";
+  visitorCount?: number;
+  guideRequested?: boolean;
+  allowDateOverride?: boolean;
 }
 
 export interface PublicPage {

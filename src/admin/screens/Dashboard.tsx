@@ -5,9 +5,10 @@
  */
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { FileText, Images, Menu as MenuIcon, ScrollText, Settings as SettingsIcon, Users as UsersIcon } from "lucide-react";
-import { mediaApi, menusApi, pagesApi, policiesApi, settingsApi, usersApi } from "../api";
+import { FileText, Images, Menu as MenuIcon, ScrollText, Settings as SettingsIcon, Ticket, Users as UsersIcon } from "lucide-react";
+import { mediaApi, menusApi, pagesApi, policiesApi, settingsApi, usersApi, visitsApi } from "../api";
 import { useAuth } from "../AdminApp";
+import type { VisitStats } from "../types";
 import { Spinner } from "../ui";
 
 interface Counts {
@@ -18,6 +19,7 @@ interface Counts {
   users?: number;
   pendingInvitations?: number;
   policies?: number;
+  ticketing?: VisitStats;
 }
 
 export default function Dashboard() {
@@ -51,6 +53,9 @@ export default function Dashboard() {
         .then((d) => collect({ pendingInvitations: d.items.filter((i) => i.status === "PENDING").length }))
         .catch(() => undefined);
     }
+    if (hasPermission("visits.read")) {
+      visitsApi.stats().then((d) => collect({ ticketing: d })).catch(() => undefined);
+    }
     return () => {
       alive = false;
     };
@@ -77,6 +82,19 @@ export default function Dashboard() {
       value: counts?.policies,
       hint: "Privacy policy, terms of use and accessibility",
     },
+    ...(hasPermission("visits.read")
+      ? [
+          {
+            to: "/admin/visits",
+            label: "Ticketing",
+            icon: <Ticket size={22} />,
+            value: counts?.ticketing?.expectedToday.people,
+            hint: counts?.ticketing
+              ? `${counts.ticketing.allTime.people} people booked in total · ${counts.ticketing.allTime.bookings} bookings`
+              : "Plan Visit bookings and tokens",
+          },
+        ]
+      : []),
   ];
 
   return (

@@ -196,7 +196,7 @@ const NAV_ITEMS: Array<{
   { to: "/admin/foundation", label: "Foundation", icon: <HeartHandshake size={17} />, permission: "foundation.manage" },
   { to: "/admin/policies", label: "Policy Pages", icon: <ScrollText size={17} />, permission: "policy.manage" },
   { to: "/admin/store", label: "Store", icon: <Store size={17} />, permission: "store.reports.read" },
-  { to: "/admin/visits", label: "Visit Bookings", icon: <Ticket size={17} />, permission: "visits.read" },
+  { to: "/admin/visits", label: "Ticketing", icon: <Ticket size={17} />, permission: "visits.read" },
   { to: "/admin/products", label: "Products", icon: <ShoppingBag size={17} />, permission: "store.products.manage" },
   { to: "/admin/product-categories", label: "Product Categories", icon: <Tags size={17} />, permission: "store.categories.manage" },
   { to: "/admin/orders", label: "Orders", icon: <ClipboardList size={17} />, permission: "store.orders.read" },

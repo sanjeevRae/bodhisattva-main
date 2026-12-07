@@ -527,4 +527,407 @@ describe.runIf(RUN)("plan visit bookings (integration)", () => {
       expect(on.status).toBe(200);
     }
   });
+
+  // ---------------------------------------------------------------------
+  // Ticketing admin delta (migration 0029): stats, desk create, edit,
+  // void, resend.
+  // ---------------------------------------------------------------------
+
+  function deskPayload(overrides: Record<string, unknown> = {}) {
+    seq += 1;
+    return {
+      visitDate: bookableDate(9),
+      visitorType: "GROUP",
+      visitorCount: 3,
+      fullName: "Desk Visitor",
+      email: `desk-${runId}-${seq}@example.com`,
+      phone: `98123457${String(seq).padStart(2, "0")}`,
+      guideRequested: false,
+      ...overrides,
+    };
+  }
+
+  function deskCreate(body: unknown) {
+    return admin.agent
+      .post("/api/admin/visits")
+      .set("X-CSRF-Token", admin.csrf)
+      .send(body as Record<string, unknown>);
+  }
+
+  function deskPatch(id: number, body: unknown) {
+    return admin.agent
+      .patch(`/api/admin/visits/${id}`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send(body as Record<string, unknown>);
+  }
+
+  async function getStats() {
+    const res = await admin.agent.get("/api/admin/visits/stats");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body.data as {
+      today: string;
+      expectedToday: { bookings: number; people: number };
+      checkedInToday: { bookings: number; people: number };
+      unpaidToday: { bookings: number; people: number; amount: string };
+      next7Days: { bookings: number; people: number };
+      allTime: { bookings: number; people: number };
+    };
+  }
+
+  async function publicPdf(code: string): Promise<{ status: number; body: Buffer }> {
+    const res = await request(app)
+      .get(`/api/visits/${code}/pdf`)
+      .set("X-Forwarded-For", nextIp())
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (c: Buffer) => chunks.push(c));
+        response.on("end", () => callback(null, Buffer.concat(chunks)));
+      });
+    return { status: res.status, body: res.body as Buffer };
+  }
+
+  it("stats: deltas over directly seeded bookings; voided excluded everywhere", async () => {
+    const before = await getStats();
+    const today = kathmanduToday();
+    const seedRows: Array<[string, string, string, string, number, string, string | null]> = [
+      // code, visit_date, booking_status, payment_status, count, total, checked_in_at
+      ["TEST-STAT-01", today, "CONFIRMED", "UNPAID", 3, "600.00", null],
+      ["TEST-STAT-02", today, "CONFIRMED", "PAID", 2, "400.00", "2026-01-01 00:00:00"],
+      ["TEST-STAT-03", today, "CANCELLED", "UNPAID", 5, "1000.00", null],
+      ["TEST-STAT-04", addDays(today, 3), "CONFIRMED", "UNPAID", 4, "800.00", null],
+      ["TEST-STAT-05", addDays(today, 10), "CONFIRMED", "UNPAID", 7, "1400.00", null],
+      ["TEST-STAT-06", today, "VOIDED", "UNPAID", 9, "1800.00", null],
+      ["TEST-STAT-07", addDays(today, 30), "CONFIRMED", "UNPAID", 1, "200.00", null],
+    ];
+    for (const [code, date, bStatus, pStatus, count, total, checkedIn] of seedRows) {
+      await pool().query(
+        `INSERT INTO visit_bookings
+           (booking_code, visit_date, visitor_type, visitor_count, full_name, email, phone,
+            guide_requested, unit_price, guide_fee, total_amount, booking_status, payment_status, checked_in_at)
+         VALUES (?, ?, 'GROUP', ?, 'Stats Seed', ?, '9812345678', 0, '200.00', '0.00', ?, ?, ?, ?)`,
+        [code, date, count, `${code.toLowerCase()}@example.com`, total, bStatus, pStatus, checkedIn],
+      );
+    }
+    const after = await getStats();
+    expect(after.today).toBe(today);
+    // Today: A(3) + B(2) confirmed; C cancelled and F voided excluded.
+    expect(after.expectedToday.people - before.expectedToday.people).toBe(5);
+    expect(after.expectedToday.bookings - before.expectedToday.bookings).toBe(2);
+    expect(after.checkedInToday.people - before.checkedInToday.people).toBe(2);
+    expect(after.unpaidToday.people - before.unpaidToday.people).toBe(3);
+    expect(
+      parseFloat(after.unpaidToday.amount) - parseFloat(before.unpaidToday.amount),
+    ).toBeCloseTo(600, 2);
+    // Next 7 days: only D (+3 days). E (+10) and G (+30) are outside.
+    expect(after.next7Days.people - before.next7Days.people).toBe(4);
+    expect(after.next7Days.bookings - before.next7Days.bookings).toBe(1);
+    // All-time bookings counts every non-voided row (incl. cancelled C):
+    // +6. All-time people sums CONFIRMED only: 3+2+4+7+1 = +17.
+    expect(after.allTime.bookings - before.allTime.bookings).toBe(6);
+    expect(after.allTime.people - before.allTime.people).toBe(17);
+
+    // The list meta carries the people total for the filtered set.
+    const list = await admin.agent.get("/api/admin/visits?search=TEST-STAT-01");
+    expect(list.status).toBe(200);
+    expect(list.body.data).toHaveLength(1);
+    expect(list.body.meta.totalPeople).toBe(3);
+  });
+
+  it("admin create: snapshot from settings, PAID at creation, visitor email only, created_by set", async () => {
+    const [adminRow] = await pool().query("SELECT id FROM users WHERE email = ?", [ADMIN_EMAIL]);
+    const adminId = (adminRow as { id: number }[])[0].id;
+
+    const res = await deskCreate(deskPayload({ paymentStatus: "PAID" }));
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const booking = res.body.data.booking;
+    expect(booking.unitPrice).toBe("200.00");
+    expect(booking.totalAmount).toBe("600.00");
+    expect(booking.paymentStatus).toBe("PAID");
+    expect(booking.createdBy).toBe(adminId);
+
+    const [dbRow] = await pool().query(
+      "SELECT created_by FROM visit_bookings WHERE id = ?",
+      [booking.id],
+    );
+    expect((dbRow as { created_by: number }[])[0].created_by).toBe(adminId);
+
+    // Exactly ONE outbox row: the visitor token. No admin notification.
+    const [outbox] = await pool().query(
+      "SELECT type, recipient_email FROM email_outbox WHERE related_id = ? ORDER BY id",
+      [booking.id],
+    );
+    const outboxRows = outbox as Array<Record<string, unknown>>;
+    expect(outboxRows).toHaveLength(1);
+    expect(outboxRows[0]).toMatchObject({ type: "VISIT_BOOKING" });
+
+    // No email address: booking still created, nothing enqueued.
+    const noEmailBody = deskPayload();
+    delete (noEmailBody as Record<string, unknown>).email;
+    const noEmail = await deskCreate(noEmailBody);
+    expect(noEmail.status, JSON.stringify(noEmail.body)).toBe(201);
+    expect(noEmail.body.data.booking.email).toBeNull();
+    const [none] = await pool().query(
+      "SELECT COUNT(*) AS n FROM email_outbox WHERE related_id = ?",
+      [noEmail.body.data.booking.id],
+    );
+    expect((none as { n: number }[])[0].n).toBe(0);
+
+    // sendEmail explicitly off: no visitor email either.
+    const silent = await deskCreate(deskPayload({ sendEmail: false }));
+    expect(silent.status).toBe(201);
+    const [silentRows] = await pool().query(
+      "SELECT COUNT(*) AS n FROM email_outbox WHERE related_id = ?",
+      [silent.body.data.booking.id],
+    );
+    expect((silentRows as { n: number }[])[0].n).toBe(0);
+  });
+
+  it("admin create: a Monday is rejected without the override and accepted with it (audited)", async () => {
+    const monday = nextMonday(10);
+    const refused = await deskCreate(deskPayload({ visitDate: monday }));
+    expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    expect(JSON.stringify(refused.body)).toMatch(/Monday/);
+
+    const past = await deskCreate(deskPayload({ visitDate: addDays(kathmanduToday(), -2) }));
+    expect(past.status).toBe(400);
+
+    const accepted = await deskCreate(
+      deskPayload({ visitDate: monday, allowDateOverride: true }),
+    );
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+    expect(accepted.body.data.booking.visitDate).toBe(monday);
+
+    const [audit] = await pool().query(
+      "SELECT metadata FROM audit_logs WHERE action = 'visits.create' AND target_id = ?",
+      [accepted.body.data.booking.id],
+    );
+    const auditRows = audit as { metadata: unknown }[];
+    expect(auditRows).toHaveLength(1);
+    expect(JSON.stringify(auditRows[0].metadata)).toContain('"dateOverride":true');
+  });
+
+  it("edit: totals recompute from the booking's OWN snapshot after settings change", async () => {
+    const put = (key: string, value: string) =>
+      admin.agent
+        .put("/api/admin/settings")
+        .set("X-CSRF-Token", admin.csrf)
+        .send({ settings: [{ key, value }] });
+    expect((await put("ticket.guide_fee", "100")).status).toBe(200);
+    try {
+      // Booked with guide fee 100 in force (snapshot), guide OFF.
+      const created = await postVisit(payload({ guideRequested: false }));
+      expect(created.status).toBe(201);
+      const id = created.body.data.booking.id as number;
+      expect(created.body.data.booking.totalAmount).toBe("800.00");
+
+      expect((await put("ticket.price_per_person", "350")).status).toBe(200);
+      try {
+        // Switching the guide ON charges the SNAPSHOT fee (100), and
+        // the per-person price stays the snapshot 200 — not 350.
+        const guided = await deskPatch(id, { guideRequested: true });
+        expect(guided.status, JSON.stringify(guided.body)).toBe(200);
+        expect(guided.body.data.unitPrice).toBe("200.00");
+        expect(guided.body.data.totalAmount).toBe("900.00");
+        const smaller = await deskPatch(id, { visitorCount: 2 });
+        expect(smaller.status).toBe(200);
+        expect(smaller.body.data.totalAmount).toBe("500.00");
+      } finally {
+        expect((await put("ticket.price_per_person", "200")).status).toBe(200);
+      }
+    } finally {
+      expect((await put("ticket.guide_fee", "0")).status).toBe(200);
+    }
+  });
+
+  it("edit: visit fields are locked on a PAID booking; contact fields still save", async () => {
+    const created = await deskCreate(deskPayload({ paymentStatus: "PAID" }));
+    const id = created.body.data.booking.id as number;
+
+    const dateChange = await deskPatch(id, { visitDate: bookableDate(12) });
+    expect(dateChange.status, JSON.stringify(dateChange.body)).toBe(409);
+    expect(JSON.stringify(dateChange.body)).toMatch(/locked/);
+    const countChange = await deskPatch(id, { visitorCount: 5 });
+    expect(countChange.status).toBe(409);
+
+    const contact = await deskPatch(id, {
+      fullName: "Corrected Name",
+      notes: "Called to confirm",
+    });
+    expect(contact.status, JSON.stringify(contact.body)).toBe(200);
+    expect(contact.body.data.fullName).toBe("Corrected Name");
+    expect(contact.body.data.notes).toBe("Called to confirm");
+  });
+
+  it("edit: the stored token PDF is regenerated (public download reflects the edit)", async () => {
+    const created = await postVisit(payload({ visitorCount: 4 }));
+    const booking = created.body.data.booking;
+    const id = booking.id as number;
+    const code = booking.bookingCode as string;
+
+    const [rowBefore] = await pool().query(
+      "SELECT pdf_storage_name FROM visit_bookings WHERE id = ?",
+      [id],
+    );
+    const nameBefore = (rowBefore as { pdf_storage_name: string }[])[0].pdf_storage_name;
+    const pdfBefore = await publicPdf(code);
+    expect(pdfBefore.status).toBe(200);
+
+    const edited = await deskPatch(id, { visitorCount: 2 });
+    expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+    expect(edited.body.data.totalAmount).toBe("400.00");
+
+    const [rowAfter] = await pool().query(
+      "SELECT pdf_storage_name FROM visit_bookings WHERE id = ?",
+      [id],
+    );
+    const nameAfter = (rowAfter as { pdf_storage_name: string }[])[0].pdf_storage_name;
+    expect(nameAfter).not.toBe(nameBefore);
+
+    const pdfAfter = await publicPdf(code);
+    expect(pdfAfter.status).toBe(200);
+    expect(pdfAfter.body.equals(pdfBefore.body)).toBe(false);
+    // The download serves exactly the regenerated stored file.
+    const stored = readFileSync(path.join(UPLOADS, "visits", nameAfter));
+    expect(pdfAfter.body.equals(stored)).toBe(true);
+  });
+
+  it("void: eligibility, token 404 afterwards, hidden by default, visible when filtered", async () => {
+    const created = await postVisit(payload());
+    const booking = created.body.data.booking;
+    const id = booking.id as number;
+    const code = booking.bookingCode as string;
+
+    const voided = await admin.agent
+      .post(`/api/admin/visits/${id}/void`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(voided.status, JSON.stringify(voided.body)).toBe(200);
+    expect(voided.body.data.bookingStatus).toBe("VOIDED");
+
+    const pdf = await publicPdf(code);
+    expect(pdf.status).toBe(404);
+
+    const checkIn = await admin.agent
+      .post(`/api/admin/visits/${id}/check-in`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(checkIn.status).toBe(409);
+
+    const editVoided = await deskPatch(id, { fullName: "Nobody" });
+    expect(editVoided.status).toBe(409);
+
+    const voidAgain = await admin.agent
+      .post(`/api/admin/visits/${id}/void`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(voidAgain.status).toBe(409);
+
+    const defaultList = await admin.agent.get(
+      `/api/admin/visits?search=${encodeURIComponent(code)}`,
+    );
+    expect(defaultList.body.data).toHaveLength(0);
+    const voidedList = await admin.agent.get(
+      `/api/admin/visits?search=${encodeURIComponent(code)}&bookingStatus=VOIDED`,
+    );
+    expect(voidedList.body.data).toHaveLength(1);
+    expect(voidedList.body.data[0].bookingStatus).toBe("VOIDED");
+
+    // A PAID booking cannot be voided.
+    const paid = await deskCreate(deskPayload({ paymentStatus: "PAID" }));
+    const voidPaid = await admin.agent
+      .post(`/api/admin/visits/${paid.body.data.booking.id}/void`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(voidPaid.status).toBe(409);
+
+    // A checked-in booking cannot be voided.
+    const walkIn = await postVisit(payload());
+    const walkInId = walkIn.body.data.booking.id as number;
+    const checked = await admin.agent
+      .post(`/api/admin/visits/${walkInId}/check-in`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(checked.status).toBe(200);
+    const voidChecked = await admin.agent
+      .post(`/api/admin/visits/${walkInId}/void`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(voidChecked.status).toBe(409);
+
+    // A CANCELLED unpaid booking CAN be voided.
+    const toCancel = await postVisit(payload());
+    const cancelId = toCancel.body.data.booking.id as number;
+    await admin.agent
+      .post(`/api/admin/visits/${cancelId}/cancel`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    const voidCancelled = await admin.agent
+      .post(`/api/admin/visits/${cancelId}/void`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(voidCancelled.status).toBe(200);
+    expect(voidCancelled.body.data.bookingStatus).toBe("VOIDED");
+  });
+
+  it("resend-token: enqueues a second visitor email; rejected without an email or when cancelled", async () => {
+    const created = await postVisit(payload());
+    const id = created.body.data.booking.id as number;
+    const countVisitorMails = async () => {
+      const [rows] = await pool().query(
+        "SELECT COUNT(*) AS n FROM email_outbox WHERE related_id = ? AND type = 'VISIT_BOOKING'",
+        [id],
+      );
+      return (rows as { n: number }[])[0].n;
+    };
+    expect(await countVisitorMails()).toBe(1);
+    const resent = await admin.agent
+      .post(`/api/admin/visits/${id}/resend-token`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(resent.status, JSON.stringify(resent.body)).toBe(200);
+    expect(await countVisitorMails()).toBe(2);
+
+    const noEmailBody = deskPayload();
+    delete (noEmailBody as Record<string, unknown>).email;
+    const noEmail = await deskCreate(noEmailBody);
+    const noEmailResend = await admin.agent
+      .post(`/api/admin/visits/${noEmail.body.data.booking.id}/resend-token`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(noEmailResend.status).toBe(400);
+
+    const other = await postVisit(payload());
+    const otherId = other.body.data.booking.id as number;
+    await admin.agent
+      .post(`/api/admin/visits/${otherId}/cancel`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    const cancelledResend = await admin.agent
+      .post(`/api/admin/visits/${otherId}/resend-token`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    expect(cancelledResend.status).toBe(409);
+  });
+
+  it("permission gating: a CUSTOMER gets 403 on stats, create, update and void", async () => {
+    const stats = await customer.agent.get("/api/admin/visits/stats");
+    expect(stats.status).toBe(403);
+    const create = await customer.agent
+      .post("/api/admin/visits")
+      .set("X-CSRF-Token", customer.csrf)
+      .send(deskPayload());
+    expect(create.status).toBe(403);
+    const rows = await bookingRows();
+    const update = await customer.agent
+      .patch(`/api/admin/visits/${rows[0].id}`)
+      .set("X-CSRF-Token", customer.csrf)
+      .send({ fullName: "Nope" });
+    expect(update.status).toBe(403);
+    const voidAttempt = await customer.agent
+      .post(`/api/admin/visits/${rows[0].id}/void`)
+      .set("X-CSRF-Token", customer.csrf)
+      .send({});
+    expect(voidAttempt.status).toBe(403);
+  });
 });

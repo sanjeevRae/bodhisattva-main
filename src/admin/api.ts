@@ -55,6 +55,9 @@ import type {
   Setting,
   TestimonialAdmin,
   VisitBooking,
+  VisitBookingInput,
+  VisitBookingPatch,
+  VisitStats,
 } from "./types";
 
 export interface FieldIssue {
@@ -777,6 +780,21 @@ export const visitsApi = {
   },
   get(id: number): Promise<VisitBooking> {
     return moduleOne(`/api/admin/visits/${id}`);
+  },
+  stats(): Promise<VisitStats> {
+    return moduleOne(`/api/admin/visits/stats`);
+  },
+  create(input: VisitBookingInput): Promise<{ booking: VisitBooking; pdfUrl: string }> {
+    return moduleOne(`/api/admin/visits`, { method: "POST", body: input });
+  },
+  update(id: number, patch: VisitBookingPatch): Promise<VisitBooking> {
+    return moduleOne(`/api/admin/visits/${id}`, { method: "PATCH", body: patch });
+  },
+  voidBooking(id: number): Promise<VisitBooking> {
+    return moduleOne(`/api/admin/visits/${id}/void`, { method: "POST", body: {} });
+  },
+  resendToken(id: number): Promise<VisitBooking> {
+    return moduleOne(`/api/admin/visits/${id}/resend-token`, { method: "POST", body: {} });
   },
   action(id: number, action: VisitAction): Promise<VisitBooking> {
     return moduleOne(`/api/admin/visits/${id}/${action}`, { method: "POST", body: {} });
