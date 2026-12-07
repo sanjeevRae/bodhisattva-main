@@ -9,6 +9,7 @@ import { Plus } from "lucide-react";
 import { settingsApi } from "../api";
 import { useAuth } from "../AdminApp";
 import StoreSettingsCard from "../StoreSettingsCard";
+import TicketingSettingsCard from "../TicketingSettingsCard";
 import type { Setting } from "../types";
 import { Badge, Btn, ErrorBox, Field, Notice, Spinner, Switch, cx, inputCls } from "../ui";
 
@@ -54,6 +55,7 @@ function parseDraft(draft: DraftSetting): unknown {
 export default function SettingsScreen() {
   const { hasPermission } = useAuth();
   const canStore = hasPermission("store.settings.manage");
+  const canTicketing = hasPermission("visits.settings.manage");
   const canGlobal = hasPermission("settings.manage");
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -62,12 +64,13 @@ export default function SettingsScreen() {
         <p className="text-sm text-muted-foreground">
           {canGlobal
             ? "Site-wide values. “Public” settings are exposed to the website (contact details, opening hours); everything else stays server-side."
-            : "The store values you can change are below."}
+            : "The values you can change are below."}
         </p>
       </div>
       {canStore && <StoreSettingsCard />}
+      {canTicketing && <TicketingSettingsCard />}
       {canGlobal && <GlobalSettingsEditor />}
-      {!canStore && !canGlobal && (
+      {!canStore && !canTicketing && !canGlobal && (
         <p className="text-sm text-muted-foreground">You don’t have permission to change settings.</p>
       )}
     </div>

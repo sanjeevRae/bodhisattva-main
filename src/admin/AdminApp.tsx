@@ -41,6 +41,7 @@ import {
   ShoppingBag,
   Store,
   Tags,
+  Ticket,
   Users as UsersIcon,
 } from "lucide-react";
 import { authApi, setUnauthorizedHandler, usersApi } from "./api";
@@ -69,6 +70,7 @@ import InvoicesScreen from "./screens/Invoices";
 import InvoiceTemplateScreen from "./screens/InvoiceTemplate";
 import AuditLogScreen from "./screens/AuditLog";
 import StoreInsightsScreen from "./screens/StoreInsights";
+import VisitBookingsScreen from "./screens/VisitBookings";
 
 export type AuthStatus = "loading" | "anonymous" | AuthLevel;
 
@@ -194,6 +196,7 @@ const NAV_ITEMS: Array<{
   { to: "/admin/foundation", label: "Foundation", icon: <HeartHandshake size={17} />, permission: "foundation.manage" },
   { to: "/admin/policies", label: "Policy Pages", icon: <ScrollText size={17} />, permission: "policy.manage" },
   { to: "/admin/store", label: "Store", icon: <Store size={17} />, permission: "store.reports.read" },
+  { to: "/admin/visits", label: "Visit Bookings", icon: <Ticket size={17} />, permission: "visits.read" },
   { to: "/admin/products", label: "Products", icon: <ShoppingBag size={17} />, permission: "store.products.manage" },
   { to: "/admin/product-categories", label: "Product Categories", icon: <Tags size={17} />, permission: "store.categories.manage" },
   { to: "/admin/orders", label: "Orders", icon: <ClipboardList size={17} />, permission: "store.orders.read" },
@@ -202,7 +205,7 @@ const NAV_ITEMS: Array<{
   { to: "/admin/audit-log", label: "Audit Log", icon: <ShieldCheck size={17} />, permission: "audit.read" },
   { to: "/admin/media", label: "Media", icon: <Images size={17} />, permission: "media.read" },
   { to: "/admin/menus", label: "Menus", icon: <MenuIcon size={17} />, permission: "cms.menus.manage" },
-  { to: "/admin/settings", label: "Settings", icon: <SettingsIcon size={17} />, anyPermissions: ["settings.manage", "store.settings.manage"] },
+  { to: "/admin/settings", label: "Settings", icon: <SettingsIcon size={17} />, anyPermissions: ["settings.manage", "store.settings.manage", "visits.settings.manage"] },
   { to: "/admin/users", label: "Users", icon: <UsersIcon size={17} />, permission: "roles.read" },
 ];
 
@@ -368,6 +371,7 @@ function Shell() {
             <Route path="foundation" element={<FoundationScreen />} />
             <Route path="policies" element={<PoliciesScreen />} />
             <Route path="store" element={<StoreInsightsScreen />} />
+            <Route path="visits" element={<VisitBookingsScreen />} />
             <Route path="products" element={<ProductsScreen />} />
             <Route path="products/new" element={<ProductEditorScreen />} />
             <Route path="products/:id" element={<ProductEditorScreen />} />

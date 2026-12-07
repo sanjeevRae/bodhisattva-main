@@ -54,6 +54,7 @@ import type {
   RoleInfo,
   Setting,
   TestimonialAdmin,
+  VisitBooking,
 } from "./types";
 
 export interface FieldIssue {
@@ -744,6 +745,45 @@ export const ordersApi = {
   /** Attachment download URL (admin invoice download endpoint). */
   invoiceDownloadUrl(invoiceId: number): string {
     return `/api/admin/invoices/${invoiceId}/download`;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Plan Visit bookings (migration 0028)
+// ---------------------------------------------------------------------------
+
+export interface VisitListParams {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  visitDate?: string;
+  bookingStatus?: string;
+  paymentStatus?: string;
+}
+
+export type VisitAction = "mark-paid" | "check-in" | "cancel";
+
+export const visitsApi = {
+  list(params: VisitListParams = {}): Promise<{ items: VisitBooking[]; meta: PageMeta }> {
+    const query = new URLSearchParams({
+      page: String(params.page ?? 1),
+      pageSize: String(params.pageSize ?? 50),
+    });
+    if (params.search) query.set("search", params.search);
+    if (params.visitDate) query.set("visitDate", params.visitDate);
+    if (params.bookingStatus) query.set("bookingStatus", params.bookingStatus);
+    if (params.paymentStatus) query.set("paymentStatus", params.paymentStatus);
+    return moduleList(`/api/admin/visits?${query.toString()}`);
+  },
+  get(id: number): Promise<VisitBooking> {
+    return moduleOne(`/api/admin/visits/${id}`);
+  },
+  action(id: number, action: VisitAction): Promise<VisitBooking> {
+    return moduleOne(`/api/admin/visits/${id}/${action}`, { method: "POST", body: {} });
+  },
+  /** Token PDF download URL (admin endpoint, visits.read). */
+  pdfUrl(id: number): string {
+    return `/api/admin/visits/${id}/pdf`;
   },
 };
 

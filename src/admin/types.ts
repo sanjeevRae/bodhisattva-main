@@ -168,6 +168,29 @@ export interface PageMeta {
   totalPages: number;
 }
 
+/** Plan Visit booking (migration 0028) — mirrors the server view. */
+export interface VisitBooking {
+  id: number;
+  bookingCode: string;
+  visitDate: string;
+  visitorType: string;
+  visitorCount: number;
+  fullName: string;
+  email: string;
+  phone: string;
+  guideRequested: boolean;
+  unitPrice: string;
+  guideFee: string;
+  totalAmount: string;
+  bookingStatus: string;
+  paymentStatus: string;
+  checkedInAt: string | null;
+  checkedInBy: number | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PublicPage {
   slug: string;
   title: string;
