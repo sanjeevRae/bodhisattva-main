@@ -1168,15 +1168,105 @@ export function validateStoreSettingEntries(entries: SettingInput[]): void {
   }
 }
 
+/**
+ * The ticketing settings a holder of visits.settings.manage (Admin)
+ * may read and write — an explicit allowlist in the STORE_SETTING_KEYS
+ * pattern (migration 0028). ticket.notify_email is in the list even
+ * though it is a private setting: the scoped holder manages where
+ * booking notifications go, but the value is never exposed publicly.
+ */
+export const TICKETING_SETTING_KEYS: readonly string[] = [
+  "ticket.price_per_person",
+  "ticket.guide_fee",
+  "ticket.bookings_enabled",
+  "ticket.contact_email",
+  "ticket.contact_whatsapp",
+  "ticket.contact_wechat",
+  "ticket.notify_email",
+];
+
+const SETTING_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const WHATSAPP_DIGITS_RE = /^\+?\d{7,15}$/;
+
+function stringValue(value: unknown): string | null {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/**
+ * Strict value validation for the ticketing settings, applied to EVERY
+ * settings write (Super Admins included) before anything is stored —
+ * the same write-path rule as validateStoreSettingEntries: the public
+ * booking flow parses these leniently, so bad values must be stopped
+ * here. WhatsApp is stored normalized to bare digits (the wa.me /
+ * api.whatsapp.com link form takes digits only).
+ */
+export function validateTicketingSettingEntries(entries: SettingInput[]): void {
+  const issues: { field: string; issue: string }[] = [];
+  for (const entry of entries) {
+    if (entry.key === "ticket.price_per_person") {
+      const issue = decimalIssue(entry.key, entry.value, 100_000, "Ticket price per person (Rs)");
+      if (issue) issues.push({ field: entry.key, issue });
+    } else if (entry.key === "ticket.guide_fee") {
+      const issue = decimalIssue(entry.key, entry.value, 100_000, "Guide fee (Rs)");
+      if (issue) issues.push({ field: entry.key, issue });
+    } else if (entry.key === "ticket.bookings_enabled") {
+      const v = entry.value;
+      const ok =
+        typeof v === "boolean" ||
+        (typeof v === "string" && (v.toLowerCase() === "true" || v.toLowerCase() === "false"));
+      if (!ok) issues.push({ field: entry.key, issue: "Bookings enabled must be true or false." });
+    } else if (entry.key === "ticket.contact_email" || entry.key === "ticket.notify_email") {
+      const raw = stringValue(entry.value);
+      const label = entry.key === "ticket.contact_email" ? "Contact email" : "Notification email";
+      if (raw === null || raw.length > 254 || !SETTING_EMAIL_RE.test(raw)) {
+        issues.push({ field: entry.key, issue: `${label} must be a valid email address.` });
+      }
+    } else if (entry.key === "ticket.contact_whatsapp") {
+      const raw = stringValue(entry.value);
+      if (raw === null || (raw !== "" && !WHATSAPP_DIGITS_RE.test(raw.replace(/[\s-]/g, "")))) {
+        issues.push({
+          field: entry.key,
+          issue: "WhatsApp contact must be empty or a phone number in international form (digits, optional leading +).",
+        });
+      }
+    } else if (entry.key === "ticket.contact_wechat") {
+      const raw = stringValue(entry.value);
+      if (raw === null || raw.length > 200) {
+        issues.push({
+          field: entry.key,
+          issue: "WeChat contact must be a WeChat ID or a full URL, at most 200 characters.",
+        });
+      }
+    }
+  }
+  if (issues.length > 0) {
+    throw AppError.validation(issues, "Some ticketing settings are invalid; nothing was saved.");
+  }
+}
+
+/** Normalize a WhatsApp contact value to bare digits for storage. */
+export function normalizeWhatsappSetting(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  return value.replace(/[\s+-]/g, "");
+}
+
 export async function updateSettings(
   deps: CmsDeps,
   actor: CmsActor,
   entries: SettingInput[],
   meta: RequestMeta,
 ): Promise<SettingView[]> {
-  // All-or-nothing: validate the whole batch (store keys) before the
-  // transaction writes any of it.
+  // All-or-nothing: validate the whole batch (store + ticketing keys)
+  // before the transaction writes any of it.
   validateStoreSettingEntries(entries);
+  validateTicketingSettingEntries(entries);
+  entries = entries.map((entry) =>
+    entry.key === "ticket.contact_whatsapp"
+      ? { ...entry, value: normalizeWhatsappSetting(entry.value) }
+      : entry,
+  );
   const { db } = deps;
   const changes: { key: string; oldValue: unknown; newValue: unknown }[] = [];
 

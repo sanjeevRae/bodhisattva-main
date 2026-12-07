@@ -600,6 +600,41 @@ export const seedSteps: SeedStep[] = [
         .where(eq(invoiceTemplatesTable.id, template.id));
     },
   },
+  {
+    // Plan Visit ticketing (migration 0028): the ticket.* settings,
+    // fill-missing only (same rule as the store settings above — an
+    // existing key is never overwritten). Defaults: Rs 200 per person
+    // (the museum's published exhibition entry), no guide fee, online
+    // bookings on, and the museum's public inbox as both the contact
+    // address and the booking-notification recipient.
+    name: 'ticketing-settings',
+    async run(db) {
+      const existingSettingKeys = new Set(
+        (
+          await db
+            .select({ key: siteSettingsTable.settingKey })
+            .from(siteSettingsTable)
+        ).map((row) => row.key),
+      );
+      const ticketingSettings: { key: string; value: string; isPublic: boolean }[] = [
+        { key: 'ticket.price_per_person', value: '200', isPublic: true },
+        { key: 'ticket.guide_fee', value: '0', isPublic: true },
+        { key: 'ticket.bookings_enabled', value: 'true', isPublic: true },
+        { key: 'ticket.contact_email', value: 'info@bodhisattvainternational.com', isPublic: true },
+        { key: 'ticket.contact_whatsapp', value: '', isPublic: true },
+        { key: 'ticket.contact_wechat', value: '', isPublic: true },
+        { key: 'ticket.notify_email', value: 'info@bodhisattvainternational.com', isPublic: false },
+      ];
+      for (const setting of ticketingSettings) {
+        if (existingSettingKeys.has(setting.key)) continue;
+        await db.insert(siteSettingsTable).values({
+          settingKey: setting.key,
+          settingValue: JSON.stringify(setting.value),
+          isPublic: setting.isPublic,
+        });
+      }
+    },
+  },
 ];
 
 /**

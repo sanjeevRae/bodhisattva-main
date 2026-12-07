@@ -118,6 +118,10 @@ const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   'store.reports.read': 'View store-specific operational reports',
   'store.reports.export': 'Download store insight reports as CSV/Excel files',
   'store.settings.manage': 'Store-scoped settings only: shipping fee, COD options, VAT rate',
+  // Museum visit ticketing (migration 0028)
+  'visits.read': 'View museum visit bookings (Plan Visit)',
+  'visits.manage': 'Manage visit bookings: mark paid, check in, cancel',
+  'visits.settings.manage': 'Ticketing-scoped settings only: per-person price, guide fee, booking contacts',
   // §4.6 Administration and system
   'users.read': 'List/view user accounts (admin user management screens)',
   'users.manage': 'Activate/deactivate accounts; revoke sessions; reset MFA via authorized procedure',
@@ -172,6 +176,12 @@ const ADMIN_PERMISSIONS: readonly Permission[] = [
   // databases (and adds the store.reports.export catalogue row).
   'store.reports.read',
   'store.reports.export',
+  // Plan Visit ticketing (2026-12-07): Admins run the front-desk
+  // bookings list and the ticketing settings. Migration 0028 grants
+  // the same rows on existing databases.
+  'visits.read',
+  'visits.manage',
+  'visits.settings.manage',
   'cms.pages.read',
   'cms.pages.create',
   'cms.pages.update',

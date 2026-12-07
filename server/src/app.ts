@@ -28,6 +28,10 @@ import { requestIdMiddleware } from "./middleware/request-id.js";
 import { createAuthRouter } from "./modules/auth/routes.js";
 import { createContactRouter } from "./modules/contact/routes.js";
 import {
+  createVisitsAdminRouter,
+  createVisitsPublicRouter,
+} from "./modules/visits/routes.js";
+import {
   createAdminInvitationsRouter,
   createInvitationAcceptRouter,
 } from "./modules/invitations/invitations.routes.js";
@@ -140,6 +144,11 @@ export function createApp(deps: AppDeps): Express {
         mailer: deps.mailer ?? getMailer(config),
       }),
     );
+    // Plan Visit public routes mount with the contact router, BEFORE
+    // the customer routers below: those guard every fall-through path
+    // under /api with a session check and would 401 the public
+    // booking POST (same reasoning as the docs mount above).
+    app.use("/api", createVisitsPublicRouter({ db, config, logger }));
     app.use("/api/admin/invitations", createAdminInvitationsRouter({ db, config }));
     app.use("/api/auth/invitations", createInvitationAcceptRouter({ db, config }));
     app.use("/api/auth/mfa", createMfaRouter({ db, config }));
@@ -158,6 +167,7 @@ export function createApp(deps: AppDeps): Express {
     app.use("/api/admin", createStoreAdminRouter({ db, config }));
     app.use("/api", createOrdersCustomerRouter({ db, config }));
     app.use("/api/admin", createOrdersAdminRouter({ db, config }));
+    app.use("/api/admin", createVisitsAdminRouter({ db, config, logger }));
     app.use("/api/admin", createPolicyAdminRouter({ db, config }));
     app.use("/api/admin", createAuditRouter({ db, config }));
   }

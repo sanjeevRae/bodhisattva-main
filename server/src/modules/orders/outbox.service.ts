@@ -43,7 +43,14 @@ import {
   creditNotes,
   emailOutbox,
   invoices,
+  siteSettings,
+  visitBookings,
 } from "../../database/schema/index.js";
+import {
+  ensureVisitPdf,
+  readVisitPdf,
+  type VisitTokenSnapshot,
+} from "../visits/pdf.js";
 import { AUDIT_ACTIONS, writeAudit } from "../../services/audit.js";
 import { getMailer } from "../../services/mailer.js";
 import type { DbLike } from "../store/service.js";
@@ -210,6 +217,88 @@ async function loadCreditNoteAttachment(
   return { filename: `${creditNote.creditNoteNumber}.pdf`, content };
 }
 
+/**
+ * Visit-token attachments (migration 0028) resolve against the
+ * visit_bookings row the outbox row points at. The PDF was rendered
+ * and stored at booking time, so the stored file is the normal path;
+ * a missing file is regenerated from the booking row (museum fields
+ * re-read from settings — the token's own facts all live on the row).
+ */
+async function loadVisitAttachment(
+  deps: OrdersDeps,
+  row: OutboxRow,
+): Promise<{ filename: string; content: Buffer } | null> {
+  if (!row.attachmentStorageName || row.relatedId === null) return null;
+  const [booking] = await deps.db
+    .select()
+    .from(visitBookings)
+    .where(eq(visitBookings.id, row.relatedId))
+    .limit(1);
+  if (!booking) return null;
+  const filename = `${booking.bookingCode}.pdf`;
+  const stored = await readVisitPdf(deps.config, row.attachmentStorageName);
+  if (stored) return { filename, content: stored };
+
+  const settingRows = await deps.db
+    .select()
+    .from(siteSettings)
+    .where(
+      inArray(siteSettings.settingKey, [
+        "site_name",
+        "contact_address",
+        "contact_phone",
+        "opening_hours_summary",
+        "ticket.contact_email",
+      ]),
+    );
+  const byKey = new Map<string, string>();
+  for (const setting of settingRows) {
+    try {
+      const parsed = JSON.parse(setting.settingValue ?? "") as unknown;
+      if (typeof parsed === "string") byKey.set(setting.settingKey, parsed);
+    } catch {
+      if (setting.settingValue) byKey.set(setting.settingKey, setting.settingValue);
+    }
+  }
+  const siteName = byKey.get("site_name");
+  const snapshot: VisitTokenSnapshot = {
+    bookingCode: booking.bookingCode,
+    fullName: booking.fullName,
+    email: booking.email,
+    phone: booking.phone,
+    visitDate: booking.visitDate,
+    visitorType: booking.visitorType === "GROUP" ? "GROUP" : "INDIVIDUAL",
+    visitorCount: booking.visitorCount,
+    guideRequested: booking.guideRequested,
+    unitPrice: booking.unitPrice,
+    guideFee: booking.guideFee,
+    totalAmount: booking.totalAmount,
+    paymentStatus:
+      booking.paymentStatus === "PAID" || booking.paymentStatus === "WAIVED"
+        ? booking.paymentStatus
+        : "UNPAID",
+    museumName:
+      siteName && siteName !== "Bodhisattva"
+        ? siteName
+        : "Bodhisattva Museum & Art Gallery",
+    museumAddress:
+      byKey.get("contact_address") ??
+      "House No. 91, Diamond Marg, Kupondole, Lalitpur, Nepal",
+    museumPhone: byKey.get("contact_phone") ?? null,
+    museumEmail: byKey.get("ticket.contact_email") ?? null,
+    openingHours: byKey.get("opening_hours_summary") ?? null,
+    adminUrl: `${deps.config.appUrl.replace(/\/$/, "")}/admin/visits?code=${encodeURIComponent(booking.bookingCode)}`,
+    bookedAt: booking.createdAt.toISOString(),
+  };
+  const content = await ensureVisitPdf(
+    deps.config,
+    row.attachmentStorageName,
+    snapshot,
+    null,
+  );
+  return { filename, content };
+}
+
 export async function drainOutbox(
   deps: OrdersDeps,
   options: DrainOptions = {},
@@ -325,7 +414,9 @@ export async function drainOutbox(
       const attachment =
         row.relatedType === "credit_note"
           ? await loadCreditNoteAttachment(deps, row)
-          : await loadAttachment(deps, row);
+          : row.relatedType === "visit_booking"
+            ? await loadVisitAttachment(deps, row)
+            : await loadAttachment(deps, row);
       await mailer.sendMail({
         to: row.recipientEmail,
         subject: row.subject,

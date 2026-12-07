@@ -1273,13 +1273,23 @@ describe.skipIf(!RUN)("Phase 6 store flows (integration)", () => {
     state.storeAdminCsrf = storeRole.csrf;
 
     const STORE_KEYS = ["store.cod_enabled", "store.shipping_flat_fee", "store.tax_rate_percent"];
-
-    // Both roles read ONLY the store keys — global settings stay hidden.
-    for (const { agent } of [adminRole, storeRole]) {
+    // Migration 0028: ADMIN also holds visits.settings.manage, so its
+    // scoped view is the store keys PLUS the ticketing keys. STORE_ADMIN
+    // holds no ticketing permission and still sees the store keys only.
+    // Either way, global settings stay hidden from both.
+    const TICKETING_KEYS = [
+      "ticket.bookings_enabled", "ticket.contact_email", "ticket.contact_wechat",
+      "ticket.contact_whatsapp", "ticket.guide_fee", "ticket.notify_email",
+      "ticket.price_per_person",
+    ];
+    for (const { agent, expected } of [
+      { agent: adminRole.agent, expected: [...STORE_KEYS, ...TICKETING_KEYS] },
+      { agent: storeRole.agent, expected: STORE_KEYS },
+    ]) {
       const list = await agent.get("/api/admin/settings");
       expect(list.status).toBe(200);
       const keys = (list.body.items as { key: string }[]).map((i) => i.key).sort();
-      expect(keys).toEqual([...STORE_KEYS].sort());
+      expect(keys).toEqual([...expected].sort());
     }
 
     // Admin writes the shipping fee; it flows into the public config.

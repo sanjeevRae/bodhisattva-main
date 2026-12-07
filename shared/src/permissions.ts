@@ -64,6 +64,11 @@ export const PERMISSIONS = [
   "store.reports.export",
   "store.settings.manage",
 
+  // Museum visit ticketing (Plan Visit) — migration 0028
+  "visits.read",
+  "visits.manage",
+  "visits.settings.manage",
+
   // Administration and system — PERMISSIONS.md §4.6
   "users.read",
   "users.manage",

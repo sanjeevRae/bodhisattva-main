@@ -53,6 +53,11 @@ const EXEMPT_PATHS = new Set([
   // the global Origin check, MySQL-backed rate limits, the honeypot and,
   // when configured, Turnstile server-side verification.
   "/api/contact",
+  // Plan Visit booking (migration 0028): same class as /api/contact —
+  // a public, unauthenticated endpoint with no ambient authority; its
+  // protections are the global Origin check, MySQL-backed rate limits,
+  // the honeypot and, when configured, Turnstile verification.
+  "/api/visits",
 ]);
 
 function csrfCookieOptions(config: AppConfig) {

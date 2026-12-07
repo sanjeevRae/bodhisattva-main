@@ -136,6 +136,9 @@ export const AUDIT_ACTIONS = {
   storeOutboxRetry: "store.outbox.retry",
   storeInsightsExport: "store.insights.export",
   auditExport: "audit.export",
+  visitsMarkPaid: "visits.mark_paid",
+  visitsCheckIn: "visits.check_in",
+  visitsCancel: "visits.cancel",
 } as const;
 
 const SENSITIVE_KEY = /password|otp|token|secret|code/i;

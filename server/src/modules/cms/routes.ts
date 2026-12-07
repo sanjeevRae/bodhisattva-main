@@ -68,6 +68,7 @@ import {
   updatePageMetadata,
   updateSettings,
   STORE_SETTING_KEYS,
+  TICKETING_SETTING_KEYS,
   type CmsActor,
   type CmsDeps,
   type RequestMeta,
@@ -344,45 +345,69 @@ export function createCmsAdminRouter(deps: CmsRouterDeps): Router {
     }),
   );
 
-  // GET /settings: settings.manage sees every setting. A caller
-  // holding only store.settings.manage sees ONLY the store keys in
-  // STORE_SETTING_KEYS — global settings are not exposed to them.
+  // GET /settings: settings.manage sees every setting. A scoped
+  // caller sees ONLY the keys of the allowlists they hold:
+  // store.settings.manage → STORE_SETTING_KEYS, visits.settings.manage
+  // → TICKETING_SETTING_KEYS (migration 0028) — global settings are
+  // not exposed to them.
   router.get(
     "/settings",
     fullSession,
-    requireAnyPermission(deps.db, "settings.manage", "store.settings.manage"),
+    requireAnyPermission(
+      deps.db,
+      "settings.manage",
+      "store.settings.manage",
+      "visits.settings.manage",
+    ),
     asyncHandler(async (req, res) => {
       const items = await listSettingsAdmin(cms);
       const granted = await getEffectivePermissions(deps.db, actorOf(req).userId);
       if (!granted.has("settings.manage")) {
-        const storeKeys = new Set<string>(STORE_SETTING_KEYS);
-        res.status(200).json({ items: items.filter((item) => storeKeys.has(item.key)) });
+        const allowed = new Set<string>();
+        if (granted.has("store.settings.manage")) {
+          for (const key of STORE_SETTING_KEYS) allowed.add(key);
+        }
+        if (granted.has("visits.settings.manage")) {
+          for (const key of TICKETING_SETTING_KEYS) allowed.add(key);
+        }
+        res.status(200).json({ items: items.filter((item) => allowed.has(item.key)) });
         return;
       }
       res.status(200).json({ items });
     }),
   );
 
-  // PUT /settings: settings.manage may write any key. A caller
-  // holding only store.settings.manage may write ONLY the allowlisted
-  // store keys (STORE_SETTING_KEYS) — all-or-nothing per request: one
-  // foreign key in the payload rejects the whole update (403). Store
-  // key VALUES are strictly validated for every caller inside
+  // PUT /settings: settings.manage may write any key. A scoped caller
+  // may write ONLY the keys of the allowlists they hold (store and/or
+  // ticketing) — all-or-nothing per request: one foreign key in the
+  // payload rejects the whole update (403). Store and ticketing key
+  // VALUES are strictly validated for every caller inside
   // updateSettings (invalid → 400, nothing written).
   router.put(
     "/settings",
     fullSession,
-    requireAnyPermission(deps.db, "settings.manage", "store.settings.manage"),
+    requireAnyPermission(
+      deps.db,
+      "settings.manage",
+      "store.settings.manage",
+      "visits.settings.manage",
+    ),
     asyncHandler(async (req, res) => {
       const { settings } = updateSettingsSchema.parse(req.body);
       const actor = actorOf(req);
       const granted = await getEffectivePermissions(deps.db, actor.userId);
       if (!granted.has("settings.manage")) {
-        const storeKeys = new Set<string>(STORE_SETTING_KEYS);
-        const foreign = settings.find((entry) => !storeKeys.has(entry.key));
+        const allowed = new Set<string>();
+        if (granted.has("store.settings.manage")) {
+          for (const key of STORE_SETTING_KEYS) allowed.add(key);
+        }
+        if (granted.has("visits.settings.manage")) {
+          for (const key of TICKETING_SETTING_KEYS) allowed.add(key);
+        }
+        const foreign = settings.find((entry) => !allowed.has(entry.key));
         if (foreign) {
           throw AppError.forbidden(
-            "store.settings.manage allows updating the store settings only (shipping fee, VAT rate, COD).",
+            "Your settings permission allows updating only the store settings (shipping fee, VAT rate, COD) and/or the ticketing settings (ticket price, guide fee, booking contacts).",
           );
         }
       }

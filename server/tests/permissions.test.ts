@@ -5,15 +5,17 @@
  * would silently corrupt authorization. PERMISSIONS.md defines 50 grantable
  * permissions (audit.update / audit.delete deliberately do not exist).
  * (51 after policy.manage, back to 50 when the popup feature was
- * removed the same day — 2026-11-20.)
+ * removed the same day — 2026-11-20; 54 after the three Plan Visit
+ * permissions — visits.read / visits.manage / visits.settings.manage,
+ * migration 0028, 2026-12-07.)
  */
 import { describe, expect, it } from "vitest";
 import { PERMISSIONS, isPermission } from "@bodhisattva/shared/permissions";
 import { diffPermissionCatalogue } from "../src/services/permissions.js";
 
 describe("permission catalogue", () => {
-  it("contains exactly the 51 grantable permissions from PERMISSIONS.md", () => {
-    expect(PERMISSIONS).toHaveLength(51);
+  it("contains exactly the 54 grantable permissions from PERMISSIONS.md", () => {
+    expect(PERMISSIONS).toHaveLength(54);
   });
 
   it("has no duplicates", () => {
