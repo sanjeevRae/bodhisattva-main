@@ -139,6 +139,10 @@ export const AUDIT_ACTIONS = {
   visitsMarkPaid: "visits.mark_paid",
   visitsCheckIn: "visits.check_in",
   visitsCancel: "visits.cancel",
+  visitsCreate: "visits.create",
+  visitsUpdate: "visits.update",
+  visitsVoid: "visits.void",
+  visitsResendToken: "visits.resend_token",
 } as const;
 
 const SENSITIVE_KEY = /password|otp|token|secret|code/i;

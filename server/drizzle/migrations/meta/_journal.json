@@ -204,6 +204,13 @@
       "when": 1796623247811,
       "tag": "0028_visit_ticketing",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "5",
+      "when": 1796634000000,
+      "tag": "0029_visit_booking_admin_edits",
+      "breakpoints": true
     }
   ]
 }

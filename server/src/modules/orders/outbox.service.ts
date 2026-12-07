@@ -264,7 +264,7 @@ async function loadVisitAttachment(
   const snapshot: VisitTokenSnapshot = {
     bookingCode: booking.bookingCode,
     fullName: booking.fullName,
-    email: booking.email,
+    email: booking.email ?? "",
     phone: booking.phone,
     visitDate: booking.visitDate,
     visitorType: booking.visitorType === "GROUP" ? "GROUP" : "INDIVIDUAL",

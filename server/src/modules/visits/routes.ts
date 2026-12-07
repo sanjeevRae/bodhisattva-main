@@ -12,11 +12,16 @@
  *
  * Admin router — mount at `/api/admin` (full session + permissions):
  *   GET  /visits               visits.read
+ *   GET  /visits/stats         visits.read (registered before :id)
+ *   POST /visits               visits.manage (desk create)
  *   GET  /visits/:id           visits.read
  *   GET  /visits/:id/pdf       visits.read
+ *   PATCH /visits/:id          visits.manage (edit)
  *   POST /visits/:id/mark-paid visits.manage
  *   POST /visits/:id/check-in  visits.manage
  *   POST /visits/:id/cancel    visits.manage
+ *   POST /visits/:id/void      visits.manage (Delete = soft delete)
+ *   POST /visits/:id/resend-token visits.manage
  */
 import { AppError } from "@bodhisattva/shared/errors";
 import {
@@ -35,7 +40,12 @@ import {
   requirePermission,
 } from "../../middleware/authorization.js";
 import { asyncHandler } from "../../utils/async-handler.js";
-import { createVisitBookingSchema, visitListQuerySchema } from "./schemas.js";
+import {
+  adminCreateVisitBookingSchema,
+  adminUpdateVisitBookingSchema,
+  createVisitBookingSchema,
+  visitListQuerySchema,
+} from "./schemas.js";
 import {
   createVisitsService,
   type RequestMeta,
@@ -133,8 +143,36 @@ export function createVisitsAdminRouter(deps: VisitsRouterDeps): Router {
       res.status(200).json({
         success: true,
         data: result.items,
-        meta: buildPaginationMeta(result.total, query),
+        meta: { ...buildPaginationMeta(result.total, query), totalPeople: result.totalPeople },
         requestId: res.locals.requestId,
+      });
+    }),
+  );
+
+  // Registered BEFORE /visits/:id so "stats" is never parsed as an id.
+  router.get(
+    "/visits/stats",
+    fullSession,
+    visitsRead,
+    asyncHandler(async (req: Request, res: Response) => {
+      sendData(res, 200, await service.getStats());
+    }),
+  );
+
+  router.post(
+    "/visits",
+    fullSession,
+    visitsManage,
+    asyncHandler(async (req: Request, res: Response) => {
+      const input = adminCreateVisitBookingSchema.parse(req.body);
+      const booking = await service.createAdminBooking(
+        input,
+        actorOf(req),
+        requestMeta(req),
+      );
+      sendData(res, 201, {
+        booking,
+        pdfUrl: `/api/visits/${encodeURIComponent(booking.bookingCode)}/pdf`,
       });
     }),
   );
@@ -181,6 +219,45 @@ export function createVisitsAdminRouter(deps: VisitsRouterDeps): Router {
   router.post("/visits/:id/mark-paid", fullSession, visitsManage, action("mark-paid"));
   router.post("/visits/:id/check-in", fullSession, visitsManage, action("check-in"));
   router.post("/visits/:id/cancel", fullSession, visitsManage, action("cancel"));
+
+  router.patch(
+    "/visits/:id",
+    fullSession,
+    visitsManage,
+    asyncHandler(async (req: Request, res: Response) => {
+      const id = idParamSchema.parse(req.params.id);
+      const input = adminUpdateVisitBookingSchema.parse(req.body);
+      const booking = await service.updateBooking(
+        id,
+        input,
+        actorOf(req),
+        requestMeta(req),
+      );
+      sendData(res, 200, booking);
+    }),
+  );
+
+  router.post(
+    "/visits/:id/void",
+    fullSession,
+    visitsManage,
+    asyncHandler(async (req: Request, res: Response) => {
+      const id = idParamSchema.parse(req.params.id);
+      const booking = await service.voidBooking(id, actorOf(req), requestMeta(req));
+      sendData(res, 200, booking);
+    }),
+  );
+
+  router.post(
+    "/visits/:id/resend-token",
+    fullSession,
+    visitsManage,
+    asyncHandler(async (req: Request, res: Response) => {
+      const id = idParamSchema.parse(req.params.id);
+      const booking = await service.resendToken(id, actorOf(req), requestMeta(req));
+      sendData(res, 200, booking);
+    }),
+  );
 
   return router;
 }

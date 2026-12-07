@@ -25,6 +25,12 @@
  * Admin actions (mark-paid / check-in / cancel) are permission-gated
  * in the routes and audit-logged here; check-in is a single atomic
  * conditional UPDATE so two front-desk clicks can never both succeed.
+ *
+ * Ticketing delta (migration 0029): desk create / edit / void /
+ * resend-token + stats live further down. Delete is a VOID — the row
+ * stays for audit, the public token 404s, and stats and the default
+ * list exclude it. Edits recompute totals from the booking's OWN
+ * price snapshot and regenerate the stored token PDF.
  */
 import { randomBytes } from "node:crypto";
 import { AppError } from "@bodhisattva/shared/errors";
@@ -35,7 +41,7 @@ import {
   parseMoneyToMinorUnits,
 } from "@bodhisattva/shared/money";
 import type { PaginationParams } from "@bodhisattva/shared/pagination";
-import { and, count, desc, eq, gte, inArray, like, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, gt, inArray, like, lte, ne, or, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import QRCode from "qrcode";
 import type { AppConfig } from "../../config/env.js";
@@ -53,7 +59,12 @@ import {
   visitPdfStorageName,
   type VisitTokenSnapshot,
 } from "./pdf.js";
-import type { CreateVisitBookingInput, VisitListQuery } from "./schemas.js";
+import type {
+  AdminCreateVisitBookingInput,
+  AdminUpdateVisitBookingInput,
+  CreateVisitBookingInput,
+  VisitListQuery,
+} from "./schemas.js";
 
 const ONE_HOUR_SECONDS = 3600;
 const HOURLY_IP_MAX = 10;
@@ -298,7 +309,8 @@ export interface VisitBookingView {
   visitorType: string;
   visitorCount: number;
   fullName: string;
-  email: string;
+  /** Null for desk bookings taken without an email address. */
+  email: string | null;
   phone: string;
   guideRequested: boolean;
   unitPrice: string;
@@ -308,6 +320,8 @@ export interface VisitBookingView {
   paymentStatus: string;
   checkedInAt: string | null;
   checkedInBy: number | null;
+  /** Admin who took a desk booking; null for website bookings. */
+  createdBy: number | null;
   notes: string | null;
   createdAt: string;
   updatedAt: string;
@@ -331,10 +345,29 @@ export function toVisitBookingView(row: VisitBookingRow): VisitBookingView {
     paymentStatus: row.paymentStatus,
     checkedInAt: row.checkedInAt ? row.checkedInAt.toISOString() : null,
     checkedInBy: row.checkedInBy,
+    createdBy: row.createdBy,
     notes: row.notes,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+export interface VisitStats {
+  /** Today (YYYY-MM-DD) in Asia/Kathmandu — the window anchor. */
+  today: string;
+  /** CONFIRMED bookings visiting today. */
+  expectedToday: { bookings: number; people: number };
+  /** Of today's confirmed bookings, those already checked in. */
+  checkedInToday: { bookings: number; people: number };
+  /** Today's confirmed + still-UNPAID bookings, with the money owed. */
+  unpaidToday: { bookings: number; people: number; amount: string };
+  /** CONFIRMED bookings visiting in (today, today + 7 days]. */
+  next7Days: { bookings: number; people: number };
+  /**
+   * All-time: bookings counts every non-VOIDED row (confirmed +
+   * cancelled); people sums CONFIRMED bookings only.
+   */
+  allTime: { bookings: number; people: number };
 }
 
 function snapshotOf(
@@ -345,7 +378,7 @@ function snapshotOf(
   return {
     bookingCode: row.bookingCode,
     fullName: row.fullName,
-    email: row.email,
+    email: row.email ?? "",
     phone: row.phone,
     visitDate: row.visitDate,
     visitorType: row.visitorType === "GROUP" ? "GROUP" : "INDIVIDUAL",
@@ -495,24 +528,10 @@ export function createVisitsService(deps: VisitsDeps) {
       return { booking: toVisitBookingView(existing), created: false };
     }
 
-    // 6. Price snapshot (server-side only).
-    const unitPrice = ticketing.pricePerPerson;
-    const guideFee = input.guideRequested ? ticketing.guideFee : "0.00";
-    const totalAmount = computeTotalAmount(
-      unitPrice,
-      input.visitorCount,
-      input.guideRequested,
-      ticketing.guideFee,
-    );
-
-    // 7. Insert + enqueue, retrying the code on a unique collision.
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-      const code = generateBookingCode();
-      const now = new Date();
-      const draftRow: VisitBookingRow = {
-        id: 0,
-        bookingCode: code,
+    // 6+7. Price snapshot, insert and both emails — shared with the
+    // admin desk create (persistBooking below).
+    const row = await persistBooking(
+      {
         visitDate: input.visitDate,
         visitorType: input.visitorType,
         visitorCount: input.visitorCount,
@@ -520,14 +539,80 @@ export function createVisitsService(deps: VisitsDeps) {
         email,
         phone,
         guideRequested: input.guideRequested,
+        notes: input.notes ? input.notes : null,
+        paymentStatus: "UNPAID",
+        createdBy: null,
+        sendVisitorEmail: true,
+        sendAdminEmail: true,
+      },
+      ticketing,
+    );
+    return { booking: toVisitBookingView(row), created: true };
+  }
+
+  interface PersistBookingDraft {
+    visitDate: string;
+    visitorType: "INDIVIDUAL" | "GROUP";
+    visitorCount: number;
+    fullName: string;
+    email: string | null;
+    phone: string;
+    guideRequested: boolean;
+    notes: string | null;
+    paymentStatus: "UNPAID" | "PAID" | "WAIVED";
+    createdBy: number | null;
+    sendVisitorEmail: boolean;
+    sendAdminEmail: boolean;
+  }
+
+  /**
+   * Insert a booking with its price snapshot and stored token PDF,
+   * enqueueing the requested emails in the SAME transaction. Retries
+   * the booking code on a unique collision. Shared by the public form
+   * and the admin desk create — the differences between the two flows
+   * (guards, which emails, who created it) are the caller's job.
+   */
+  async function persistBooking(
+    draft: PersistBookingDraft,
+    ticketing: TicketingConfig,
+  ): Promise<VisitBookingRow> {
+    // Price snapshot (server-side only). The guide fee is snapshotted
+    // at its settings value whether or not a guide was requested, so
+    // an admin later switching the guide ON charges the fee that was
+    // in force at booking time; the total includes it only when the
+    // guide is requested (computeTotalAmount).
+    const unitPrice = ticketing.pricePerPerson;
+    const guideFee = ticketing.guideFee;
+    const totalAmount = computeTotalAmount(
+      unitPrice,
+      draft.visitorCount,
+      draft.guideRequested,
+      guideFee,
+    );
+
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
+      const code = generateBookingCode();
+      const now = new Date();
+      const draftRow: VisitBookingRow = {
+        id: 0,
+        bookingCode: code,
+        visitDate: draft.visitDate,
+        visitorType: draft.visitorType,
+        visitorCount: draft.visitorCount,
+        fullName: draft.fullName,
+        email: draft.email,
+        phone: draft.phone,
+        guideRequested: draft.guideRequested,
         unitPrice,
         guideFee,
         totalAmount,
         bookingStatus: "CONFIRMED",
-        paymentStatus: "UNPAID",
+        paymentStatus: draft.paymentStatus,
         checkedInAt: null,
         checkedInBy: null,
-        notes: input.notes ? input.notes : null,
+        createdBy: draft.createdBy,
+        notes: draft.notes,
         pdfStorageName: null,
         createdAt: now,
         updatedAt: now,
@@ -539,58 +624,63 @@ export function createVisitsService(deps: VisitsDeps) {
       await ensureVisitPdf(config, storageName, snapshot, qr);
 
       try {
-        const booking = await db.transaction(async (tx) => {
+        const row = await db.transaction(async (tx) => {
           const [inserted] = await tx
             .insert(visitBookings)
             .values({
               bookingCode: code,
-              visitDate: input.visitDate,
-              visitorType: input.visitorType,
-              visitorCount: input.visitorCount,
-              fullName: input.fullName,
-              email,
-              phone,
-              guideRequested: input.guideRequested,
+              visitDate: draft.visitDate,
+              visitorType: draft.visitorType,
+              visitorCount: draft.visitorCount,
+              fullName: draft.fullName,
+              email: draft.email,
+              phone: draft.phone,
+              guideRequested: draft.guideRequested,
               unitPrice,
               guideFee,
               totalAmount,
               bookingStatus: "CONFIRMED",
-              paymentStatus: "UNPAID",
-              notes: input.notes ? input.notes : null,
+              paymentStatus: draft.paymentStatus,
+              createdBy: draft.createdBy,
+              notes: draft.notes,
               pdfStorageName: storageName,
             })
             .$returningId();
-          const [row] = await tx
+          const [insertedRow] = await tx
             .select()
             .from(visitBookings)
             .where(eq(visitBookings.id, inserted.id))
             .limit(1);
 
-          const visitorMail = buildVisitorEmail(ticketing, row);
-          await enqueueEmail(tx, {
-            type: "VISIT_BOOKING",
-            recipientEmail: row.email,
-            subject: visitorMail.subject,
-            text: visitorMail.text,
-            html: visitorMail.html,
-            attachmentStorageName: storageName,
-            relatedType: "visit_booking",
-            relatedId: row.id,
-          });
-          const adminMail = buildAdminEmail(ticketing, row);
-          await enqueueEmail(tx, {
-            type: "VISIT_BOOKING_ADMIN",
-            recipientEmail: ticketing.notifyEmail,
-            subject: adminMail.subject,
-            text: adminMail.text,
-            html: adminMail.html,
-            relatedType: "visit_booking",
-            relatedId: row.id,
-          });
-          return row;
+          if (draft.sendVisitorEmail && insertedRow.email) {
+            const visitorMail = buildVisitorEmail(ticketing, insertedRow);
+            await enqueueEmail(tx, {
+              type: "VISIT_BOOKING",
+              recipientEmail: insertedRow.email,
+              subject: visitorMail.subject,
+              text: visitorMail.text,
+              html: visitorMail.html,
+              attachmentStorageName: storageName,
+              relatedType: "visit_booking",
+              relatedId: insertedRow.id,
+            });
+          }
+          if (draft.sendAdminEmail) {
+            const adminMail = buildAdminEmail(ticketing, insertedRow);
+            await enqueueEmail(tx, {
+              type: "VISIT_BOOKING_ADMIN",
+              recipientEmail: ticketing.notifyEmail,
+              subject: adminMail.subject,
+              text: adminMail.text,
+              html: adminMail.html,
+              relatedType: "visit_booking",
+              relatedId: insertedRow.id,
+            });
+          }
+          return insertedRow;
         });
         drainOutboxSoon({ db, config });
-        return { booking: toVisitBookingView(booking), created: true };
+        return row;
       } catch (err) {
         lastError = err;
         if (!isDuplicateCodeError(err)) throw err;
@@ -609,10 +699,11 @@ export function createVisitsService(deps: VisitsDeps) {
     return row ?? null;
   }
 
-  /** Token PDF for the public download (the stored booking-time file). */
+  /** Token PDF for the public download (the stored booking-time file).
+   * A VOIDED booking's token is dead: 404, exactly like unknown codes. */
   async function getPublicVisitPdf(code: string): Promise<Buffer | null> {
     const row = await getBookingByCode(code);
-    if (!row || !row.pdfStorageName) return null;
+    if (!row || !row.pdfStorageName || row.bookingStatus === "VOIDED") return null;
     const ticketing = await getTicketingConfig(db);
     const snapshot = snapshotOf(row, ticketing, config.appUrl);
     return ensureVisitPdf(config, row.pdfStorageName, snapshot, await qrPngFor(snapshot));
@@ -639,7 +730,7 @@ export function createVisitsService(deps: VisitsDeps) {
   async function listAdminBookings(
     query: VisitListQuery,
     pagination: PaginationParams,
-  ): Promise<{ items: VisitBookingView[]; total: number }> {
+  ): Promise<{ items: VisitBookingView[]; total: number; totalPeople: number }> {
     const conditions = [];
     if (query.search) {
       const term = `%${query.search}%`;
@@ -655,13 +746,19 @@ export function createVisitsService(deps: VisitsDeps) {
     if (query.visitDate) conditions.push(eq(visitBookings.visitDate, query.visitDate));
     if (query.bookingStatus) {
       conditions.push(eq(visitBookings.bookingStatus, query.bookingStatus));
+    } else {
+      // Voided bookings are soft-deleted: hidden unless asked for.
+      conditions.push(ne(visitBookings.bookingStatus, "VOIDED"));
     }
     if (query.paymentStatus) {
       conditions.push(eq(visitBookings.paymentStatus, query.paymentStatus));
     }
     const where = conditions.length > 0 ? and(...conditions) : undefined;
     const [totalRow] = await db
-      .select({ total: count() })
+      .select({
+        total: count(),
+        totalPeople: sql<number>`COALESCE(SUM(${visitBookings.visitorCount}), 0)`,
+      })
       .from(visitBookings)
       .where(where);
     const rows = await db
@@ -674,6 +771,7 @@ export function createVisitsService(deps: VisitsDeps) {
     return {
       items: rows.map(toVisitBookingView),
       total: totalRow?.total ?? 0,
+      totalPeople: Number(totalRow?.totalPeople ?? 0),
     };
   }
 
@@ -700,6 +798,9 @@ export function createVisitsService(deps: VisitsDeps) {
     if (!row) throw AppError.notFound("Visit booking not found.");
 
     if (action === "mark-paid") {
+      if (row.bookingStatus === "VOIDED") {
+        throw AppError.conflict("A voided booking cannot be marked paid.");
+      }
       if (row.bookingStatus === "CANCELLED") {
         throw AppError.conflict("A cancelled booking cannot be marked paid.");
       }
@@ -711,6 +812,9 @@ export function createVisitsService(deps: VisitsDeps) {
         .set({ paymentStatus: "PAID" })
         .where(eq(visitBookings.id, id));
     } else if (action === "cancel") {
+      if (row.bookingStatus === "VOIDED") {
+        throw AppError.conflict("A voided booking cannot be cancelled.");
+      }
       if (row.bookingStatus === "CANCELLED") {
         throw AppError.conflict("This booking is already cancelled.");
       }
@@ -770,6 +874,434 @@ export function createVisitsService(deps: VisitsDeps) {
     return updated!;
   }
 
+  // ---------------------------------------------------------------------
+  // Ticketing admin delta (migration 0029): stats, desk create, edit,
+  // void (soft delete) and token resend.
+  // ---------------------------------------------------------------------
+
+  async function aggregateBookings(
+    conditions: Parameters<typeof and>,
+  ): Promise<{ bookings: number; people: number }> {
+    const [row] = await db
+      .select({
+        bookings: count(),
+        people: sql<number>`COALESCE(SUM(${visitBookings.visitorCount}), 0)`,
+      })
+      .from(visitBookings)
+      .where(and(...conditions));
+    return {
+      bookings: row?.bookings ?? 0,
+      people: Number(row?.people ?? 0),
+    };
+  }
+
+  /**
+   * Front-desk numbers for the Ticketing section. All windows are
+   * Asia/Kathmandu calendar dates. VOIDED bookings never count.
+   * All-time bookings = every non-voided row (confirmed + cancelled);
+   * all-time people = CONFIRMED bookings only (a cancelled party is
+   * not "people who booked a visit" in any useful sense).
+   */
+  async function getStats(): Promise<VisitStats> {
+    const today = kathmanduToday();
+    const weekEnd = addDays(today, 7);
+    const confirmed = eq(visitBookings.bookingStatus, "CONFIRMED");
+    const onDate = (d: string) => eq(visitBookings.visitDate, d);
+
+    const expectedToday = await aggregateBookings([confirmed, onDate(today)]);
+    const checkedInToday = await aggregateBookings([
+      confirmed,
+      onDate(today),
+      sql`${visitBookings.checkedInAt} IS NOT NULL`,
+    ]);
+    const unpaidAgg = await aggregateBookings([
+      confirmed,
+      onDate(today),
+      eq(visitBookings.paymentStatus, "UNPAID"),
+    ]);
+    const [unpaidAmountRow] = await db
+      .select({
+        amount: sql<string>`CAST(COALESCE(SUM(${visitBookings.totalAmount}), 0) AS DECIMAL(12,2))`,
+      })
+      .from(visitBookings)
+      .where(
+        and(
+          confirmed,
+          onDate(today),
+          eq(visitBookings.paymentStatus, "UNPAID"),
+        ),
+      );
+    const next7Days = await aggregateBookings([
+      confirmed,
+      gt(visitBookings.visitDate, today),
+      lte(visitBookings.visitDate, weekEnd),
+    ]);
+    const allTimeBookings = await aggregateBookings([
+      ne(visitBookings.bookingStatus, "VOIDED"),
+    ]);
+    const allTimePeople = await aggregateBookings([confirmed]);
+
+    return {
+      today,
+      expectedToday,
+      checkedInToday,
+      unpaidToday: {
+        ...unpaidAgg,
+        amount: minorUnitsToMoneyString(
+          parseMoneyToMinorUnits(String(unpaidAmountRow?.amount ?? "0")),
+        ),
+      },
+      next7Days,
+      allTime: { bookings: allTimeBookings.bookings, people: allTimePeople.people },
+    };
+  }
+
+  /**
+   * Desk create (phone / walk-in). Deliberately NOT the public flow:
+   * no honeypot, no rate limits, no Turnstile, no double-submit guard,
+   * and the bookings_enabled switch does not apply (the desk can
+   * always take a booking). The visitor token email goes out only
+   * when an address exists and the desk did not untick it; the admin
+   * notification NEVER fires for desk bookings.
+   */
+  async function createAdminBooking(
+    input: AdminCreateVisitBookingInput,
+    actor: VisitsActor,
+    meta: RequestMeta,
+  ): Promise<VisitBookingView> {
+    if (!input.allowDateOverride) {
+      const dateIssue = visitDateIssue(input.visitDate, kathmanduToday());
+      if (dateIssue) {
+        throw AppError.validation([{ field: "visitDate", issue: dateIssue }]);
+      }
+    }
+    const phone = normalizePhone(
+      input.phone,
+      input.phone.trim().startsWith("+") ? undefined : "NP",
+    );
+    const email = input.email?.trim() ? input.email.trim() : null;
+    const ticketing = await getTicketingConfig(db);
+    const emailedToken = Boolean(email) && input.sendEmail !== false;
+    const row = await persistBooking(
+      {
+        visitDate: input.visitDate,
+        visitorType: input.visitorType,
+        visitorCount: input.visitorCount,
+        fullName: input.fullName,
+        email,
+        phone,
+        guideRequested: input.guideRequested,
+        notes: input.notes ? input.notes : null,
+        paymentStatus: input.paymentStatus,
+        createdBy: actor.userId,
+        sendVisitorEmail: emailedToken,
+        sendAdminEmail: false,
+      },
+      ticketing,
+    );
+    await writeAudit(db, {
+      actorId: actor.userId,
+      actorType: "ADMIN",
+      actorEmail: actor.email,
+      action: AUDIT_ACTIONS.visitsCreate,
+      resourceType: "visit_booking",
+      resourceId: row.id,
+      result: "SUCCESS",
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+      metadata: {
+        bookingCode: row.bookingCode,
+        visitDate: row.visitDate,
+        visitorType: row.visitorType,
+        visitorCount: row.visitorCount,
+        guideRequested: row.guideRequested,
+        paymentStatus: row.paymentStatus,
+        totalAmount: row.totalAmount,
+        dateOverride: input.allowDateOverride,
+        emailedToken,
+      },
+    });
+    return toVisitBookingView(row);
+  }
+
+  /**
+   * Re-render the stored token PDF from the row's CURRENT state and
+   * point the row at the fresh file. Best-effort by contract: callers
+   * log a failure and keep the saved booking rather than failing.
+   */
+  async function regenerateStoredPdf(row: VisitBookingRow): Promise<void> {
+    const ticketing = await getTicketingConfig(db);
+    const snapshot = snapshotOf(row, ticketing, config.appUrl);
+    const storageName = visitPdfStorageName(snapshot);
+    await ensureVisitPdf(config, storageName, snapshot, await qrPngFor(snapshot));
+    if (row.pdfStorageName !== storageName) {
+      await db
+        .update(visitBookings)
+        .set({ pdfStorageName: storageName })
+        .where(eq(visitBookings.id, row.id));
+    }
+  }
+
+  async function updateBooking(
+    id: number,
+    input: AdminUpdateVisitBookingInput,
+    actor: VisitsActor,
+    meta: RequestMeta,
+  ): Promise<VisitBookingView> {
+    const [row] = await db
+      .select()
+      .from(visitBookings)
+      .where(eq(visitBookings.id, id))
+      .limit(1);
+    if (!row) throw AppError.notFound("Visit booking not found.");
+    if (row.bookingStatus === "VOIDED") {
+      throw AppError.conflict("A voided booking cannot be edited.");
+    }
+
+    const changes: Record<string, { from: unknown; to: unknown }> = {};
+    const patch: Partial<VisitBookingRow> = {};
+    const track = <K extends keyof VisitBookingRow>(
+      field: K,
+      next: VisitBookingRow[K],
+    ) => {
+      if (row[field] !== next) {
+        changes[field as string] = { from: row[field], to: next };
+        patch[field] = next;
+      }
+    };
+
+    // Contact fields — editable on CONFIRMED and CANCELLED bookings.
+    if (input.fullName !== undefined) track("fullName", input.fullName);
+    if (input.phone !== undefined) {
+      track(
+        "phone",
+        normalizePhone(
+          input.phone,
+          input.phone.trim().startsWith("+") ? undefined : "NP",
+        ),
+      );
+    }
+    if (input.email !== undefined) {
+      track("email", input.email.trim() ? input.email.trim() : null);
+    }
+    if (input.notes !== undefined) {
+      track("notes", input.notes ? input.notes : null);
+    }
+
+    // Visit fields — locked once money or admission is settled.
+    const visitFieldTouched =
+      (input.visitDate !== undefined && input.visitDate !== row.visitDate) ||
+      (input.visitorType !== undefined && input.visitorType !== row.visitorType) ||
+      (input.visitorCount !== undefined && input.visitorCount !== row.visitorCount) ||
+      (input.guideRequested !== undefined &&
+        input.guideRequested !== row.guideRequested);
+    if (visitFieldTouched) {
+      const lockReason =
+        row.paymentStatus === "PAID" || row.paymentStatus === "WAIVED"
+          ? `it is marked ${row.paymentStatus}`
+          : row.checkedInAt
+            ? "the party has already checked in"
+            : row.bookingStatus === "CANCELLED"
+              ? "it is cancelled"
+              : null;
+      if (lockReason) {
+        throw AppError.conflict(
+          `Visit details are locked because ${lockReason}. Cancel and rebook to change them.`,
+        );
+      }
+      const mergedType = input.visitorType ?? row.visitorType;
+      const mergedCount = input.visitorCount ?? row.visitorCount;
+      if (mergedType === "INDIVIDUAL" && mergedCount !== 1) {
+        throw AppError.validation([
+          { field: "visitorCount", issue: "An individual booking is for 1 person" },
+        ]);
+      }
+      if (mergedType === "GROUP" && mergedCount < 2) {
+        throw AppError.validation([
+          { field: "visitorCount", issue: "A group booking needs at least 2 people" },
+        ]);
+      }
+      const mergedDate = input.visitDate ?? row.visitDate;
+      if (mergedDate !== row.visitDate && !input.allowDateOverride) {
+        const dateIssue = visitDateIssue(mergedDate, kathmanduToday());
+        if (dateIssue) {
+          throw AppError.validation([{ field: "visitDate", issue: dateIssue }]);
+        }
+      }
+      track("visitDate", mergedDate);
+      track("visitorType", mergedType);
+      track("visitorCount", mergedCount);
+      if (input.guideRequested !== undefined) {
+        track("guideRequested", input.guideRequested);
+      }
+      // Total recomputed from the booking's OWN price snapshot.
+      const nextTotal = computeTotalAmount(
+        row.unitPrice,
+        mergedCount,
+        patch.guideRequested ?? row.guideRequested,
+        row.guideFee,
+      );
+      track("totalAmount", nextTotal);
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return toVisitBookingView(row);
+    }
+
+    await db.update(visitBookings).set(patch).where(eq(visitBookings.id, id));
+    const [updated] = await db
+      .select()
+      .from(visitBookings)
+      .where(eq(visitBookings.id, id))
+      .limit(1);
+
+    // The public token download must never show stale visit facts.
+    const pdfRelevant = ["visitDate", "visitorCount", "guideRequested", "totalAmount"].some(
+      (field) => field in changes,
+    );
+    if (pdfRelevant && updated.bookingStatus !== "VOIDED") {
+      try {
+        await regenerateStoredPdf(updated);
+      } catch (err) {
+        deps.logger.error(
+          { err, bookingId: id },
+          "visit token PDF regeneration failed after edit",
+        );
+      }
+    }
+
+    await writeAudit(db, {
+      actorId: actor.userId,
+      actorType: "ADMIN",
+      actorEmail: actor.email,
+      action: AUDIT_ACTIONS.visitsUpdate,
+      resourceType: "visit_booking",
+      resourceId: id,
+      result: "SUCCESS",
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+      metadata: {
+        bookingCode: row.bookingCode,
+        changes,
+        ...(input.allowDateOverride ? { dateOverride: true } : {}),
+      },
+    });
+    const fresh = await getAdminBooking(id);
+    return fresh!;
+  }
+
+  /**
+   * Delete = VOID (soft delete). Only an UNPAID booking that has not
+   * been checked in can be voided (a cancelled one too — it is already
+   * dead weight in the list). The row stays for audit; the token PDF
+   * endpoint 404s and stats/list exclude it.
+   */
+  async function voidBooking(
+    id: number,
+    actor: VisitsActor,
+    meta: RequestMeta,
+  ): Promise<VisitBookingView> {
+    const [row] = await db
+      .select()
+      .from(visitBookings)
+      .where(eq(visitBookings.id, id))
+      .limit(1);
+    if (!row) throw AppError.notFound("Visit booking not found.");
+    if (row.bookingStatus === "VOIDED") {
+      throw AppError.conflict("This booking is already voided.");
+    }
+    if (row.paymentStatus !== "UNPAID") {
+      throw AppError.conflict(
+        `A ${row.paymentStatus} booking cannot be deleted. Only unpaid bookings can be voided.`,
+      );
+    }
+    if (row.checkedInAt) {
+      throw AppError.conflict("A checked-in booking cannot be deleted.");
+    }
+    await db
+      .update(visitBookings)
+      .set({ bookingStatus: "VOIDED" })
+      .where(eq(visitBookings.id, id));
+    await writeAudit(db, {
+      actorId: actor.userId,
+      actorType: "ADMIN",
+      actorEmail: actor.email,
+      action: AUDIT_ACTIONS.visitsVoid,
+      resourceType: "visit_booking",
+      resourceId: id,
+      result: "SUCCESS",
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+      metadata: {
+        bookingCode: row.bookingCode,
+        previousStatus: row.bookingStatus,
+        visitDate: row.visitDate,
+        visitorCount: row.visitorCount,
+        totalAmount: row.totalAmount,
+      },
+    });
+    const updated = await getAdminBooking(id);
+    return updated!;
+  }
+
+  /** Re-send the visitor their token email with the CURRENT PDF. */
+  async function resendToken(
+    id: number,
+    actor: VisitsActor,
+    meta: RequestMeta,
+  ): Promise<VisitBookingView> {
+    const [row] = await db
+      .select()
+      .from(visitBookings)
+      .where(eq(visitBookings.id, id))
+      .limit(1);
+    if (!row) throw AppError.notFound("Visit booking not found.");
+    if (row.bookingStatus === "VOIDED" || row.bookingStatus === "CANCELLED") {
+      throw AppError.conflict(
+        `The token for a ${row.bookingStatus.toLowerCase()} booking cannot be resent.`,
+      );
+    }
+    if (!row.email) {
+      throw AppError.validation(
+        [{ field: "email", issue: "This booking has no email address" }],
+        "This booking has no email address to send the token to.",
+      );
+    }
+    // Make sure the attachment is the current-state PDF.
+    await regenerateStoredPdf(row);
+    const [fresh] = await db
+      .select()
+      .from(visitBookings)
+      .where(eq(visitBookings.id, id))
+      .limit(1);
+    const ticketing = await getTicketingConfig(db);
+    const visitorMail = buildVisitorEmail(ticketing, fresh);
+    await enqueueEmail(db, {
+      type: "VISIT_BOOKING",
+      recipientEmail: fresh.email!,
+      subject: visitorMail.subject,
+      text: visitorMail.text,
+      html: visitorMail.html,
+      attachmentStorageName: fresh.pdfStorageName,
+      relatedType: "visit_booking",
+      relatedId: fresh.id,
+    });
+    drainOutboxSoon({ db, config });
+    await writeAudit(db, {
+      actorId: actor.userId,
+      actorType: "ADMIN",
+      actorEmail: actor.email,
+      action: AUDIT_ACTIONS.visitsResendToken,
+      resourceType: "visit_booking",
+      resourceId: id,
+      result: "SUCCESS",
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+      metadata: { bookingCode: row.bookingCode, recipientEmail: fresh.email },
+    });
+    return toVisitBookingView(fresh);
+  }
+
   /** Rate limit for the public PDF download (code is the credential). */
   async function enforcePdfLimit(ipAddress: string | null): Promise<void> {
     await enforceLimit("visits:pdf", ipAddress ?? "unknown", 30, ONE_HOUR_SECONDS);
@@ -782,6 +1314,11 @@ export function createVisitsService(deps: VisitsDeps) {
     listAdminBookings,
     getAdminBooking,
     adminAction,
+    getStats,
+    createAdminBooking,
+    updateBooking,
+    voidBooking,
+    resendToken,
     enforcePdfLimit,
   };
 }
@@ -818,7 +1355,14 @@ function bookingFacts(row: VisitBookingRow): Array<[string, string]> {
     ],
     ["Guide", row.guideRequested ? "Yes" : "No"],
     ["Total", `Rs. ${row.totalAmount}`],
-    ["Payment", "Unpaid — pay at the museum"],
+    [
+      "Payment",
+      row.paymentStatus === "PAID"
+        ? "Paid"
+        : row.paymentStatus === "WAIVED"
+          ? "No charge (waived)"
+          : "Unpaid — pay at the museum",
+    ],
   ];
 }
 
@@ -860,7 +1404,7 @@ function buildAdminEmail(
 ): { subject: string; text: string; html: string } {
   const facts: Array<[string, string]> = [
     ...bookingFacts(row),
-    ["Email", row.email],
+    ...(row.email ? [["Email", row.email] as [string, string]] : []),
     ["Phone", row.phone],
     ...(row.notes ? [["Notes", row.notes] as [string, string]] : []),
   ];

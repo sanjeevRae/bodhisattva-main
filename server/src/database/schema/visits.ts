@@ -45,7 +45,9 @@ export const visitBookings = mysqlTable(
     visitorType: varchar('visitor_type', { length: 16 }).notNull(),
     visitorCount: int('visitor_count', { unsigned: true }).notNull(),
     fullName: varchar('full_name', { length: 120 }).notNull(),
-    email: varchar('email', { length: 254 }).notNull(),
+    // Nullable since migration 0029: desk (phone/walk-in) bookings may
+    // have no email. The public form still requires one.
+    email: varchar('email', { length: 254 }),
     // E.164 form (utils/phone.ts normalisation), as at signup.
     phone: varchar('phone', { length: 32 }).notNull(),
     guideRequested: boolean('guide_requested').notNull().default(false),
@@ -53,12 +55,15 @@ export const visitBookings = mysqlTable(
     unitPrice: decimal('unit_price', { precision: 12, scale: 2, mode: 'string' }).notNull(),
     guideFee: decimal('guide_fee', { precision: 12, scale: 2, mode: 'string' }).notNull(),
     totalAmount: decimal('total_amount', { precision: 12, scale: 2, mode: 'string' }).notNull(),
-    // CONFIRMED | CANCELLED
+    // CONFIRMED | CANCELLED | VOIDED (soft delete, migration 0029)
     bookingStatus: varchar('booking_status', { length: 16 }).notNull().default('CONFIRMED'),
     // UNPAID | PAID | WAIVED
     paymentStatus: varchar('payment_status', { length: 16 }).notNull().default('UNPAID'),
     checkedInAt: datetime('checked_in_at', { fsp: 3, mode: 'date' }),
     checkedInBy: bigint('checked_in_by', { mode: 'number', unsigned: true }),
+    // Admin user who took a desk booking (migration 0029); NULL for
+    // website bookings. No FK, same rationale as checkedInBy.
+    createdBy: bigint('created_by', { mode: 'number', unsigned: true }),
     notes: text('notes'),
     pdfStorageName: varchar('pdf_storage_name', { length: 255 }),
     createdAt: datetime('created_at', { fsp: 3, mode: 'date' })
