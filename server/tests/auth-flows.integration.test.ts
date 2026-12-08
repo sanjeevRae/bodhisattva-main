@@ -522,14 +522,19 @@ describe.skipIf(!RUN)("Phase 2 auth flows (integration)", () => {
       .send({ code });
     expect(replay.status).toBeGreaterThanOrEqual(400);
 
-    // A wrong code is rejected with the same generic shape as MFA verify.
+    // A wrong code is rejected — but NOT with the login flow's 401 shape.
+    // Step-up runs on a fully authenticated session, and the admin SPA
+    // treats any 401 as "session gone": a 401 here silently ejected the
+    // admin to the login screen and discarded the parked action (the
+    // 2026-12-08 user-delete bug). It is a 400 VALIDATION_FAILED so the
+    // step-up modal can show the reason and offer a retry.
     const wrong = code === "000000" ? "111111" : "000000";
     const bad = await admin
       .post("/api/auth/mfa/step-up")
       .set("X-CSRF-Token", csrf)
       .send({ code: wrong });
-    expect(bad.status).toBe(401);
-    expect(bad.body.error.code).toBe("UNAUTHENTICATED");
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe("VALIDATION_FAILED");
   }, 120000);
 
   it("rate-limits login after 5 failures, even for the correct password", async () => {

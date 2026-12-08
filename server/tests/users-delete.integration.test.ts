@@ -24,7 +24,7 @@
  * Guarded by INTEGRATION_DB=1; own database (bodhisattva_test_users).
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +50,7 @@ const STORE = `store-${runId}@example.com`;
 const VICTIM_ADMIN = `vadmin-${runId}@example.com`;
 const STORE_ACTOR = `sactor-${runId}@example.com`;
 const STEPUP_TARGET = `stepup-${runId}@example.com`;
+const STEPUP2_TARGET = `stepup2-${runId}@example.com`;
 const BY_VICTIM_INVITEE = `byvictim-${runId}@example.com`;
 const ROOT_PASS = "root-password-123";
 const USER_PASS = "user-password-123";
@@ -58,6 +59,34 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function nextTotpStep() {
   const msIntoStep = Date.now() % 30000;
   await sleep(30000 - msIntoStep + 400);
+}
+
+/** TOTP code for an arbitrary instant (test 5 needs the neighbours of
+ *  the current step to pick a guaranteed-wrong code). */
+function totpAt(secretBase32: string, epochMs: number): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const ch of secretBase32.replace(/=+$/, "").toUpperCase()) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const counter = Math.floor(epochMs / 30000);
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(msg).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1000000).padStart(6, "0");
 }
 
 function decodeQuotedPrintable(raw: string): string {
@@ -102,6 +131,7 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
   let storeId = 0;
   let victimAdminId = 0;
   let stepupTargetId = 0;
+  let stepup2TargetId = 0;
   let storeActorId = 0;
 
   async function insertUser(email: string, role: string): Promise<number> {
@@ -201,6 +231,7 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
     victimAdminId = await insertUser(VICTIM_ADMIN, "STORE_ADMIN");
     storeActorId = await insertUser(STORE_ACTOR, "STORE_ADMIN");
     stepupTargetId = await insertUser(STEPUP_TARGET, "CUSTOMER");
+    stepup2TargetId = await insertUser(STEPUP2_TARGET, "CUSTOMER");
 
     // Victim's personal-data footprint.
     await pool.query("INSERT INTO carts (user_id) VALUES (?)", [victimId]);
@@ -441,5 +472,74 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
       .delete(`/api/admin/users/${stepupTargetId}`)
       .set("X-CSRF-Token", csrf);
     expect(again.status).toBe(404);
+  }, 180000);
+
+  it("5: a rejected step-up code is a 400 (never a 401) and the delete still completes", async () => {
+    // The owner's live report (2026-12-08): the step-up modal accepted
+    // a code, the user was NOT deleted, and no error was ever shown.
+    // Cause: stepUpMfa reused the login flow's 401 UNAUTHENTICATED for
+    // a bad/replayed code, and the admin SPA treats ANY 401 as
+    // "session gone" — it dropped to the login screen, unmounting the
+    // modal before its error could render and discarding the parked
+    // delete. This test pins the fixed contract end to end.
+    const { agent, csrf } = await rootAgent();
+    await handle.pool.query(
+      "UPDATE user_sessions SET step_up_at = DATE_SUB(NOW(3), INTERVAL 31 MINUTE) WHERE revoked_at IS NULL",
+    );
+
+    const stale = await agent
+      .delete(`/api/admin/users/${stepup2TargetId}`)
+      .set("X-CSRF-Token", csrf);
+    expect(stale.status).toBe(403);
+    expect(JSON.stringify(stale.body)).toContain("recent MFA verification");
+
+    // Wrong code (guaranteed not to match the -1/0/+1 step window):
+    // 400 VALIDATION_FAILED, and the session must survive it.
+    const validCodes = new Set([
+      totpAt(secret, Date.now() - 30000),
+      totpAt(secret, Date.now()),
+      totpAt(secret, Date.now() + 30000),
+    ]);
+    let wrongCode = "000000";
+    while (validCodes.has(wrongCode)) {
+      wrongCode = String(Number(wrongCode) + 1).padStart(6, "0");
+    }
+    const wrong = await agent
+      .post("/api/auth/mfa/step-up")
+      .set("X-CSRF-Token", csrf)
+      .send({ code: wrongCode });
+    expect(wrong.status, JSON.stringify(wrong.body)).toBe(400);
+    expect(wrong.body.error.code).toBe("VALIDATION_FAILED");
+    const meAfterWrong = await agent.get("/api/auth/me");
+    expect(meAfterWrong.status).toBe(200);
+
+    // A correct code succeeds; replaying the SAME code is rejected with
+    // the same 400 (replay protection intact), session still alive.
+    await nextTotpStep();
+    const goodCode = authenticator.generate(secret);
+    const good = await agent
+      .post("/api/auth/mfa/step-up")
+      .set("X-CSRF-Token", csrf)
+      .send({ code: goodCode });
+    expect(good.status, JSON.stringify(good.body)).toBe(200);
+    const replay = await agent
+      .post("/api/auth/mfa/step-up")
+      .set("X-CSRF-Token", csrf)
+      .send({ code: goodCode });
+    expect(replay.status, JSON.stringify(replay.body)).toBe(400);
+    expect(replay.body.error.code).toBe("VALIDATION_FAILED");
+    const meAfterReplay = await agent.get("/api/auth/me");
+    expect(meAfterReplay.status).toBe(200);
+
+    // The successful step-up's stamp survived the failed attempts: the
+    // delete the admin originally asked for now completes.
+    const del = await agent
+      .delete(`/api/admin/users/${stepup2TargetId}`)
+      .set("X-CSRF-Token", csrf);
+    expect(del.status, JSON.stringify(del.body)).toBe(200);
+    const list = await agent.get("/api/admin/users?page=1&pageSize=100");
+    expect(
+      (list.body.items as Array<{ id: number }>).some((u) => u.id === stepup2TargetId),
+    ).toBe(false);
   }, 180000);
 });

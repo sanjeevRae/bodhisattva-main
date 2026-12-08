@@ -202,7 +202,11 @@ export const authApi = {
 
   /** In-place step-up: refresh the session's recent-MFA stamp (full session). */
   stepUp(code: string): Promise<{ stepUpAt: string; message: string }> {
-    return request("/api/auth/mfa/step-up", { method: "POST", body: { code } });
+    // silent401: a rejected code is handled by the step-up modal's own
+    // error display. Without this, any 401 from this call trips the
+    // global "session gone" handler and silently discards the parked
+    // sensitive action (the 2026-12-08 user-delete bug).
+    return request("/api/auth/mfa/step-up", { method: "POST", body: { code }, silent401: true });
   },
 
   resetMfa(userId: number): Promise<{ message: string }> {

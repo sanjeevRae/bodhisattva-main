@@ -111,6 +111,27 @@ function invalidCodeError(): AppError {
   return AppError.unauthenticated("Invalid verification code.");
 }
 
+/**
+ * Step-up failures are NOT authentication failures: the caller holds a
+ * valid, fully authenticated session and merely presented a wrong,
+ * expired or already-used code. They must not reuse invalidCodeError()'s
+ * 401 — the admin SPA treats ANY 401 as "session gone" and drops to the
+ * login screen, which silently discards both the in-progress sensitive
+ * action and the error itself (owner report, 2026-12-08: a rejected
+ * step-up code made user deletion silently do nothing — no error shown,
+ * action never retried). A 400 keeps the admin in place with the reason
+ * visible and a chance to retry with the next code. Login-area flows
+ * (verify / confirm / recover) keep the 401 shape: there the caller is
+ * not yet authenticated, and the SPA's handler is a no-op on the login
+ * screen.
+ */
+function stepUpInvalidCodeError(): AppError {
+  return new AppError(
+    "VALIDATION_FAILED",
+    "Invalid verification code. Enter the current code from your authenticator app and try again.",
+  );
+}
+
 export interface EnrolResult {
   /** Shown once, for QR/manual entry; never returned again by any endpoint. */
   secret: string;
@@ -416,7 +437,7 @@ export async function stepUpMfa(
       userAgent: meta.userAgent ?? null,
       metadata: reason ? { reason } : undefined,
     });
-    throw invalidCodeError();
+    throw stepUpInvalidCodeError();
   };
 
   const credential = await loadCredential(db, userId);
