@@ -88,9 +88,9 @@ export default function Dashboard() {
             to: "/admin/visits",
             label: "Ticketing",
             icon: <Ticket size={22} />,
-            value: counts?.ticketing?.expectedToday.people,
+            value: counts?.ticketing?.allTime.people,
             hint: counts?.ticketing
-              ? `${counts.ticketing.allTime.people} people booked in total · ${counts.ticketing.allTime.bookings} bookings`
+              ? `${counts.ticketing.allTime.bookings} bookings in total · ${counts.ticketing.expectedToday.people} expected today`
               : "Plan Visit bookings and tokens",
           },
         ]
