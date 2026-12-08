@@ -56,7 +56,7 @@ export default function Footer() {
   const [siteName, setSiteName] = useState("Bodhisattva");
   const [siteTagline, setSiteTagline] = useState("Museum & Art Gallery");
   const [address, setAddress] = useState("Kupondole, Lalitpur, Nepal");
-  const [hoursSummary, setHoursSummary] = useState("Sun-Fri 10:00am to 5:00pm");
+  const [hoursSummary, setHoursSummary] = useState("");
   const [phone, setPhone] = useState("+977-9818882876");
   const [copyright, setCopyright] = useState("© 2026 Bodhisattva Museum & Art Gallery. All rights reserved.");
   const [socials, setSocials] = useState<{ label: string; url: string }[]>([]);
@@ -76,7 +76,7 @@ export default function Footer() {
         setSiteName(settingString(settings, "site_name", "Bodhisattva"));
         setSiteTagline(settingString(settings, "site_tagline", "Museum & Art Gallery"));
         setAddress(settingString(settings, "contact_address", "Kupondole, Lalitpur, Nepal"));
-        setHoursSummary(settingString(settings, "opening_hours_summary", "Sun-Fri 10:00am to 5:00pm"));
+        setHoursSummary(settingString(settings, "opening_hours_summary", ""));
         setPhone(settingString(settings, "contact_phone", "+977-9818882876"));
         setCopyright(settingString(settings, "copyright_text", "© 2026 Bodhisattva Museum & Art Gallery. All rights reserved."));
         // Social profiles are CMS settings (social_instagram / …); only
@@ -103,7 +103,9 @@ export default function Footer() {
             <div className="font-display text-base font-semibold tracking-[0.1em] uppercase mb-0.5">{siteName}</div>
             <div className="font-mono text-[0.54rem] tracking-[0.28em] uppercase text-accent mb-5">{siteTagline}</div>
             <p className="font-sans text-xs text-muted-foreground leading-relaxed font-light max-w-[70%] md:max-w-full">{address}</p>
-            <p className="font-sans text-xs text-muted-foreground leading-relaxed font-light">{hoursSummary}</p>
+            {hoursSummary && (
+              <p className="font-sans text-xs text-muted-foreground leading-relaxed font-light">{hoursSummary}</p>
+            )}
             <p className="font-sans text-xs text-muted-foreground leading-relaxed font-light">{phone}</p>
             {socials.length > 0 && (
               <div className="flex gap-4 mt-5">

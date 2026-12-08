@@ -18,7 +18,8 @@
  * Dates are computed relative to TODAY in Asia/Kathmandu at runtime
  * so the suite is stable on any run date. Every test uses a distinct
  * X-Forwarded-For IP and unique emails/phones so the rate limits and
- * the double-submit guard never leak across tests. Guarded by
+ * the double-submit guard never leak across tests (the rate-limit test
+ * deliberately reuses one IP internally). Guarded by
  * INTEGRATION_DB=1 like the other suites.
  */
 import { execFileSync } from "node:child_process";
@@ -375,6 +376,23 @@ describe.runIf(RUN)("plan visit bookings (integration)", () => {
     const rows = await bookingRows();
     expect(rows.filter((r) => r.booking_code === first.body.data.booking.bookingCode)).toHaveLength(1);
   });
+
+  it("rate limits: 10 bookings per IP per 10 minutes pass, the 11th is refused", async () => {
+    // The visits module has its own limits (10 / 10 min per IP, 60 / hour
+    // per IP, 20 / hour per email) — NOT the contact form's 3-per-window
+    // cap, which real visitors hit while testing the booking form.
+    const ip = nextIp();
+    for (let i = 0; i < 10; i++) {
+      const res = await postVisit(payload(), ip);
+      expect(res.status, `booking ${i + 1}: ${JSON.stringify(res.body)}`).toBe(201);
+    }
+    const eleventh = await postVisit(payload(), ip);
+    expect(eleventh.status).toBe(429);
+    expect(eleventh.body.error.code).toBe("RATE_LIMITED");
+    // The limit is per IP: a different IP still books.
+    const otherIp = await postVisit(payload());
+    expect(otherIp.status).toBe(201);
+  }, 120000);
 
   it("price snapshot: a later settings change does not alter an existing booking", async () => {
     const before = await postVisit(payload());

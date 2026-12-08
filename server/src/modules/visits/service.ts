@@ -67,8 +67,14 @@ import type {
 } from "./schemas.js";
 
 const ONE_HOUR_SECONDS = 3600;
-const HOURLY_IP_MAX = 10;
-const HOURLY_EMAIL_MAX = 5;
+// Booking rate limits are the visits module's OWN limits — deliberately
+// looser than the contact form's (3 per 10 minutes), which a visitor
+// testing the booking form hit after a few tries. Do not re-point these
+// at config.contact.
+const SHORT_WINDOW_SECONDS = 10 * 60;
+const SHORT_WINDOW_IP_MAX = 10;
+const HOURLY_IP_MAX = 60;
+const HOURLY_EMAIL_MAX = 20;
 const BOOKING_WINDOW_DAYS = 90;
 const DOUBLE_SUBMIT_WINDOW_MS = 10 * 60 * 1000;
 const CODE_ATTEMPTS = 5;
@@ -472,13 +478,9 @@ export function createVisitsService(deps: VisitsDeps) {
       return { honeypot: true };
     }
 
-    // 2. Rate limits.
+    // 2. Rate limits (visits module's own limits, not the contact form's).
     const ip = meta.ipAddress ?? "unknown";
-    const shortWindowSeconds = Math.max(
-      1,
-      Math.round(config.contact.rateLimitWindowMs / 1000),
-    );
-    await enforceLimit("visits:ip", ip, config.contact.rateLimitMax, shortWindowSeconds);
+    await enforceLimit("visits:ip", ip, SHORT_WINDOW_IP_MAX, SHORT_WINDOW_SECONDS);
     await enforceLimit("visits:ip60", ip, HOURLY_IP_MAX, ONE_HOUR_SECONDS);
     await enforceLimit(
       "visits:email",

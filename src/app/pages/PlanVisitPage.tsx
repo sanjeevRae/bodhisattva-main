@@ -262,7 +262,7 @@ export default function PlanVisitPage() {
       <p className="mt-3 max-w-xl font-sans text-sm font-light text-muted-foreground">
         Book ahead and pay at the museum. You will receive a visit token by email — show it at the
         entrance, printed or on your phone.
-        {openingHours ? ` Open ${openingHours}; closed on Mondays.` : " Closed on Mondays."}
+        {openingHours ? ` Open ${openingHours}.` : ""}
       </p>
 
       {result ? (
