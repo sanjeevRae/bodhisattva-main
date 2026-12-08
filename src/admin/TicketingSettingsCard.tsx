@@ -100,13 +100,13 @@ export default function TicketingSettingsCard() {
     setNotice(null);
     try {
       await settingsApi.update([
-        { key: "ticket.price_per_person", value: price.trim() },
-        { key: "ticket.guide_fee", value: guideFee.trim() },
-        { key: "ticket.bookings_enabled", value: bookingsEnabled },
-        { key: "ticket.contact_email", value: contactEmail.trim() },
-        { key: "ticket.contact_whatsapp", value: whatsappDigits },
-        { key: "ticket.contact_wechat", value: wechat.trim() },
-        { key: "ticket.notify_email", value: notifyEmail.trim() },
+        { key: "ticket.price_per_person", value: price.trim(), isPublic: true },
+        { key: "ticket.guide_fee", value: guideFee.trim(), isPublic: true },
+        { key: "ticket.bookings_enabled", value: bookingsEnabled, isPublic: true },
+        { key: "ticket.contact_email", value: contactEmail.trim(), isPublic: true },
+        { key: "ticket.contact_whatsapp", value: whatsappDigits, isPublic: true },
+        { key: "ticket.contact_wechat", value: wechat.trim(), isPublic: true },
+        { key: "ticket.notify_email", value: notifyEmail.trim(), isPublic: false },
       ]);
       setWhatsapp(whatsappDigits);
       setNotice("Ticketing settings saved. New bookings use the saved price and contacts.");
@@ -128,7 +128,7 @@ export default function TicketingSettingsCard() {
             existing bookings.
           </p>
         </div>
-        <Btn onClick={() => void save()} disabled={saving || loading}>
+        <Btn variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => void save()} disabled={saving || loading}>
           {saving ? "Saving…" : "Save ticketing"}
         </Btn>
       </div>

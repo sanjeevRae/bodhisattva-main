@@ -325,6 +325,18 @@ export const CMS_SETTINGS: readonly CmsSettingSeed[] = [
     value: "© 2026 Bodhisattva Museum & Art Gallery. All rights reserved.",
     isPublic: true,
   },
+  // Plan Visit ticketing (migration 0028; visibility repaired by
+  // migration 0030): the booking page reads these from GET /api/site,
+  // so the six visitor-facing keys must be public — saved as private,
+  // the WhatsApp and WeChat buttons never render. The notification
+  // address is staff-only and stays private.
+  { key: "ticket.price_per_person", value: "200", isPublic: true },
+  { key: "ticket.guide_fee", value: "0", isPublic: true },
+  { key: "ticket.bookings_enabled", value: "true", isPublic: true },
+  { key: "ticket.contact_email", value: "info@bodhisattvainternational.com", isPublic: true },
+  { key: "ticket.contact_whatsapp", value: "", isPublic: true },
+  { key: "ticket.contact_wechat", value: "", isPublic: true },
+  { key: "ticket.notify_email", value: "info@bodhisattvainternational.com", isPublic: false },
 ];
 
 // ---------------------------------------------------------------------------

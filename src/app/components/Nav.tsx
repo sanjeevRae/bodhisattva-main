@@ -143,6 +143,10 @@ export default function Nav({ dark, onToggleDark }: {
       {open && (
         <div className="xl:hidden border-t border-border bg-background/98 backdrop-blur-md">
           <nav className="max-w-screen-xl mx-auto px-6 py-5 flex flex-col gap-0.5">
+            <Link to={planVisitPath} onClick={() => setOpen(false)}
+              className="mb-3 flex items-center justify-center border border-accent px-4 py-3 font-mono text-[0.65rem] tracking-[0.16em] uppercase text-accent transition-colors hover:bg-accent hover:text-accent-foreground">
+              {planVisitLabel}
+            </Link>
             {items.map((item) => (
               <Link key={item.path} to={item.path} onClick={() => setOpen(false)}
                 className={`text-left font-sans text-sm py-3 border-b border-border/40 flex items-center justify-between transition-colors ${current === item.page ? "text-accent" : "text-foreground/70 hover:text-foreground"}`}>
