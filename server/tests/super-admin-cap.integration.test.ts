@@ -3,8 +3,12 @@
  * at most MAX_SUPER_ADMINS (3) active Super Admins, enforced on every
  * creation path — role assignment (promotion), invitation creation
  * (pending invitations reserve slots) and invitation acceptance
- * (re-checked before consumption). The minimum-1 floor (last active
- * Super Admin cannot be demoted) is asserted intact.
+ * (re-checked before consumption). Since the owner's 2026-12-09 peer
+ * exception, a Super Admin CAN be demoted by a peer while another
+ * active Super Admin remains; the minimum-1 floor guard in the
+ * service is the binding protection for that path, and case (b)
+ * asserts both halves — the peer demotion succeeds, and the floor
+ * still refuses the demotion that would strand the platform.
  *
  * Service-level tests against the REAL MariaDB
  * (`bodhisattva_test_cap`): HTTP wiring and step-up middleware for
@@ -148,6 +152,21 @@ async function expectConflict(
   const appErr = err as AppError;
   expect(appErr.code).toBe("CONFLICT");
   expect(appErr.httpStatus).toBe(409);
+  if (messagePart) expect(appErr.message).toContain(messagePart);
+}
+
+async function expectForbidden(
+  promise: Promise<unknown>,
+  messagePart?: string,
+): Promise<void> {
+  const err = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(err, "expected the operation to throw").toBeInstanceOf(AppError);
+  const appErr = err as AppError;
+  expect(appErr.code).toBe("FORBIDDEN");
+  expect(appErr.httpStatus).toBe(403);
   if (messagePart) expect(appErr.message).toContain(messagePart);
 }
 
@@ -334,7 +353,12 @@ describe.skipIf(!RUN)("Super Admin cap (integration)", () => {
     expect(await countActiveSuperAdmins(db)).toBe(3);
   });
 
-  it("case (b): demotion floor intact — down to 1 works, the last one is protected", async () => {
+  it("case (b): peer exception — a Super Admin can demote a peer while another remains; self-demotion and the floor still bind", async () => {
+    // Owner decision 2026-12-09: the strictly-below rank rule gains a
+    // peer exception for role change (and removal). With three active
+    // Super Admins, root demotes B — the demotion succeeds and the
+    // count drops to 2 — then re-promotes B, restoring the cast for
+    // case (c).
     const demoteB = await assignRole(
       rolesDeps,
       rootActor(),
@@ -344,27 +368,52 @@ describe.skipIf(!RUN)("Super Admin cap (integration)", () => {
     );
     expect(demoteB.changed).toBe(true);
     expect(await countActiveSuperAdmins(db)).toBe(2);
-
-    const demoteA = await assignRole(
+    const restoreB = await assignRole(
       rolesDeps,
       rootActor(),
-      user(EMAIL_A).id,
-      "ADMIN",
+      user(EMAIL_B).id,
+      "SUPER_ADMIN",
       {},
     );
-    expect(demoteA.changed).toBe(true);
-    expect(await countActiveSuperAdmins(db)).toBe(1);
+    expect(restoreB.changed).toBe(true);
+    expect(await countActiveSuperAdmins(db)).toBe(3);
 
-    // The LAST active Super Admin still cannot be demoted (floor).
-    await expectConflict(
+    // Self-demotion gets no exception: the rank guard still refuses.
+    await expectForbidden(
       assignRole(rolesDeps, rootActor(), user(ROOT_EMAIL).id, "ADMIN", {}),
+      "at or above your own",
+    );
+    expect(await countActiveSuperAdmins(db)).toBe(3);
+
+    // The floor is the binding protection under the exception: make
+    // B the ONLY active Super Admin (root and A keep the role but are
+    // suspended, so they no longer count as active) and even a peer
+    // Super Admin actor is refused — with the floor's conflict, not
+    // the rank guard's 403. (Service-level state: a suspended actor
+    // could never hold a session over HTTP, but the services resolve
+    // the actor's roles from the DB, which is exactly the position a
+    // concurrent suspension mid-flight would produce.)
+    await db
+      .update(users)
+      .set({ status: "SUSPENDED" })
+      .where(eq(users.id, user(ROOT_EMAIL).id));
+    await db
+      .update(users)
+      .set({ status: "SUSPENDED" })
+      .where(eq(users.id, user(EMAIL_A).id));
+    expect(await countActiveSuperAdmins(db)).toBe(1);
+    await expectConflict(
+      assignRole(rolesDeps, rootActor(), user(EMAIL_B).id, "ADMIN", {}),
       "last active Super Admin",
     );
-    expect(await countActiveSuperAdmins(db)).toBe(1);
-
-    // Restore to the cap for the invitation cases.
-    await assignRole(rolesDeps, rootActor(), user(EMAIL_A).id, "SUPER_ADMIN", {});
-    await assignRole(rolesDeps, rootActor(), user(EMAIL_B).id, "SUPER_ADMIN", {});
+    await db
+      .update(users)
+      .set({ status: "ACTIVE" })
+      .where(eq(users.id, user(ROOT_EMAIL).id));
+    await db
+      .update(users)
+      .set({ status: "ACTIVE" })
+      .where(eq(users.id, user(EMAIL_A).id));
     expect(await countActiveSuperAdmins(db)).toBe(3);
   });
 
@@ -384,8 +433,17 @@ describe.skipIf(!RUN)("Super Admin cap (integration)", () => {
     );
     expect(await countPendingSuperAdminInvitations(db)).toBe(0);
 
-    // Free one active slot: 2 active + 0 pending.
-    await assignRole(rolesDeps, rootActor(), user(EMAIL_B).id, "ADMIN", {});
+    // Free one active slot: 2 active + 0 pending. The fixture
+    // suspends B directly in the database rather than demoting them
+    // (a peer demotion exists since 2026-12-09, but it would strip
+    // the role entirely): a suspended Super Admin keeps the role yet
+    // does not count as active — the out-of-band state the cap's
+    // ACTIVE-only counting is defined against. B stays suspended for
+    // case (d), which also starts at 2.
+    await db
+      .update(users)
+      .set({ status: "SUSPENDED" })
+      .where(eq(users.id, user(EMAIL_B).id));
     expect(await countActiveSuperAdmins(db)).toBe(2);
 
     // One invitation now fits (2 active + 1 pending = 3).

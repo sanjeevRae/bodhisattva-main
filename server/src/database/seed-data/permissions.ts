@@ -23,11 +23,21 @@ import {
  *    these; the first-segment rule covers the whole catalogue consistently.
  *  - Matrix "own" grants (§5) are plain grants here: ownership is enforced
  *    separately in the data layer (PERMISSIONS.md §6), not by the grant.
- *  - Deliberate exclusions (§5 notes): ADMIN gets no store and no
- *    users/roles/invitations/audit/settings permissions; STORE_ADMIN gets no
- *    CMS/museum/news/foundation, no `media.delete`, and no admin permissions;
- *    CUSTOMER gets the six `account.*` self-service permissions only.
- *    `audit.update` / `audit.delete` do not exist for anyone.
+ *  - Deliberate exclusions (§5 notes): ADMIN gets no store product/
+ *    inventory/invoice domain and no audit/settings permissions;
+ *    STORE_ADMIN gets no CMS/museum/news/foundation, no `media.delete`,
+ *    and no admin permissions; CUSTOMER gets the six `account.*`
+ *    self-service permissions only. `audit.update` / `audit.delete` do
+ *    not exist for anyone.
+ *  - Owner decision 2026-12-08 (user-management rules): ADMIN also
+ *    holds the user-administration bundle — roles.read, users.manage,
+ *    invitations.create/read/revoke — so an Admin can invite Admin and
+ *    Store Admin accounts and remove Store Admin accounts. The rank
+ *    guards in the invitations/roles services (never act on a role at
+ *    or above your own for changes/removals; never invite above your
+ *    own) are what keep that bundle safe; `roles.manage` (role
+ *    assignment) deliberately stays Super Admin-only. Migration 0031
+ *    grants the same rows on existing databases.
  */
 
 export interface RoleSeed {
@@ -151,11 +161,24 @@ const ACCOUNT_PERMISSIONS: readonly Permission[] = [
   'account.security.manage',
 ];
 
-/** ADMIN — 32 grants (§5): account + CMS + media + museum/editorial +
- * the two owner-granted store carve-outs below. No products, inventory,
- * invoices or reports; no system administration. */
+/** ADMIN — 44 grants (§5): account + CMS + media + museum/editorial +
+ * the owner-granted store carve-outs below + the user-administration
+ * bundle (roles.read, users.manage, invitations.* — 2026-12-08, rank-
+ * guarded in the services). No products, inventory or invoices; role
+ * assignment and system administration stay Super Admin-only. */
 const ADMIN_PERMISSIONS: readonly Permission[] = [
   ...ACCOUNT_PERMISSIONS,
+  // User administration (owner decision 2026-12-08): Admins invite
+  // Admin/Store Admin accounts and remove Store Admin accounts. The
+  // services' rank guards bound every one of these by the actor's own
+  // rank, and role assignment (roles.manage) is NOT included — changing
+  // an existing account's role stays Super Admin-only. Migration 0031
+  // grants the same rows on existing databases.
+  'roles.read',
+  'users.manage',
+  'invitations.create',
+  'invitations.read',
+  'invitations.revoke',
   // Store *settings* only (shipping fee, VAT rate, COD toggle) — the
   // owner asked Admins to manage these (2026-11-20); the rest of the
   // store domain stays STORE_ADMIN-only.

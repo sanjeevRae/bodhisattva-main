@@ -13,10 +13,14 @@
  *      an audit row that carries neither the address nor a hash of it,
  *      the old credentials refused at login, and the freed email
  *      registrable again;
- *   2. the guards: self-delete 409; the permission matrix makes user
- *      administration SUPER_ADMIN-only, so an ADMIN's deletes are 403
- *      in both directions, while a Super Admin can delete another
- *      Super Admin who is not the last one (200);
+ *   2. the guards (owner user-management rules, 2026-12-08; peer
+ *      exception added 2026-12-09): self-delete 409; removal is
+ *      strictly-below-rank — an ADMIN removes a STORE_ADMIN (200) but
+ *      not a peer ADMIN or a SUPER_ADMIN (403), a SUPER_ADMIN removes
+ *      an ADMIN (200), and a SUPER_ADMIN may also remove a peer
+ *      SUPER_ADMIN while another active Super Admin remains (200,
+ *      tombstone + survivor asserted); a STORE_ADMIN (no
+ *      users.manage grant) is refused at the permission layer (403);
  *   3. the deleted admin's live session dies with the account;
  *   4. the step-up gate (403 when stale, 200 after step-up) and 404 on
  *      a second delete of the same account.
@@ -46,6 +50,8 @@ const runId = Date.now().toString(36);
 const ROOT = `root-${runId}@example.com`;
 const VICTIM = `victim-${runId}@example.com`;
 const ADMIN2 = `admin2-${runId}@example.com`;
+const PEER_ADMIN = `peeradmin-${runId}@example.com`;
+const SA_PEER = `sapeer-${runId}@example.com`;
 const STORE = `store-${runId}@example.com`;
 const VICTIM_ADMIN = `vadmin-${runId}@example.com`;
 const STORE_ACTOR = `sactor-${runId}@example.com`;
@@ -128,6 +134,8 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
   let rootId = 0;
   let victimId = 0;
   let admin2Id = 0;
+  let peerAdminId = 0;
+  let saPeerId = 0;
   let storeId = 0;
   let victimAdminId = 0;
   let stepupTargetId = 0;
@@ -227,6 +235,8 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
 
     victimId = await insertUser(VICTIM, "CUSTOMER");
     admin2Id = await insertUser(ADMIN2, "CUSTOMER");
+    peerAdminId = await insertUser(PEER_ADMIN, "CUSTOMER");
+    saPeerId = await insertUser(SA_PEER, "CUSTOMER");
     storeId = await insertUser(STORE, "STORE_ADMIN");
     victimAdminId = await insertUser(VICTIM_ADMIN, "STORE_ADMIN");
     storeActorId = await insertUser(STORE_ACTOR, "STORE_ADMIN");
@@ -374,34 +384,48 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
     expect(verify.body.verified).toBe(true);
   }, 180000);
 
-  it("2: guards — self-delete 409; user administration is SUPER_ADMIN-only; SA can delete another SA", async () => {
+  it("2: guards — self-delete 409; removal is strictly-below-rank with the Super Admin peer exception (owner rules 2026-12-08, amended 2026-12-09)", async () => {
     const { agent, csrf } = await rootAgent();
 
     const self = await agent.delete(`/api/admin/users/${rootId}`).set("X-CSRF-Token", csrf);
     expect(self.status, JSON.stringify(self.body)).toBe(409);
 
-    // The platform's permission matrix (§5) grants ADMIN no users.*
-    // permissions at all: an ADMIN's delete attempts are refused 403
-    // at the permission layer, whichever direction they point. (The
-    // service-level rank guard behind it is defence-in-depth for any
-    // future role that holds users.manage.)
+    // Root creates the cast: a second ADMIN and a second SUPER_ADMIN.
     const promote = await agent
       .put(`/api/admin/users/${admin2Id}/roles`)
       .set("X-CSRF-Token", csrf)
       .send({ role: "ADMIN" });
     expect(promote.status).toBe(200);
+    const promotePeer = await agent
+      .put(`/api/admin/users/${peerAdminId}/roles`)
+      .set("X-CSRF-Token", csrf)
+      .send({ role: "ADMIN" });
+    expect(promotePeer.status, JSON.stringify(promotePeer.body)).toBe(200);
+    const promoteSaPeer = await agent
+      .put(`/api/admin/users/${saPeerId}/roles`)
+      .set("X-CSRF-Token", csrf)
+      .send({ role: "SUPER_ADMIN" });
+    expect(promoteSaPeer.status, JSON.stringify(promoteSaPeer.body)).toBe(200);
 
     const admin2 = await enrolAgent(ADMIN2, USER_PASS);
+    // An ADMIN cannot remove a higher-ranked account (the Super Admin)…
     const up = await admin2.agent
       .delete(`/api/admin/users/${rootId}`)
       .set("X-CSRF-Token", admin2.csrf);
     expect(up.status, JSON.stringify(up.body)).toBe(403);
+    // …nor a peer ADMIN (removal is strictly-below-rank only)…
+    const peer = await admin2.agent
+      .delete(`/api/admin/users/${peerAdminId}`)
+      .set("X-CSRF-Token", admin2.csrf);
+    expect(peer.status, JSON.stringify(peer.body)).toBe(403);
+    // …but CAN remove a STORE_ADMIN (requirement 5).
     const down = await admin2.agent
       .delete(`/api/admin/users/${storeId}`)
       .set("X-CSRF-Token", admin2.csrf);
-    expect(down.status, JSON.stringify(down.body)).toBe(403);
+    expect(down.status, JSON.stringify(down.body)).toBe(200);
 
-    // A STORE_ADMIN actor is refused too (no users.* grants either).
+    // A STORE_ADMIN actor is refused at the permission layer (the
+    // matrix grants STORE_ADMIN no users.manage at all).
     const storeActor = await enrolAgent(STORE_ACTOR, USER_PASS);
     const storeTry = await storeActor.agent
       .delete(`/api/admin/users/${victimAdminId}`)
@@ -409,15 +433,29 @@ describe.skipIf(!RUN)("user deletion (integration)", () => {
     expect(storeTry.status, JSON.stringify(storeTry.body)).toBe(403);
     expect(storeActorId).toBeGreaterThan(0);
 
-    // A Super Admin CAN delete another Super Admin while one remains:
-    // promote the store admin, then delete them as root.
-    const promoteStore = await agent
-      .put(`/api/admin/users/${storeId}/roles`)
-      .set("X-CSRF-Token", csrf)
-      .send({ role: "SUPER_ADMIN" });
-    expect(promoteStore.status, JSON.stringify(promoteStore.body)).toBe(200);
-    const delSa = await agent.delete(`/api/admin/users/${storeId}`).set("X-CSRF-Token", csrf);
+    // A Super Admin CAN remove an ADMIN (requirement 4)…
+    const delAdmin = await agent
+      .delete(`/api/admin/users/${peerAdminId}`)
+      .set("X-CSRF-Token", csrf);
+    expect(delAdmin.status, JSON.stringify(delAdmin.body)).toBe(200);
+    // …AND a peer SUPER_ADMIN (owner decision 2026-12-09): two active
+    // Super Admins exist (root + saPeer), so root may remove the peer;
+    // the in-transaction last-active guard passes because root
+    // remains. The target is tombstoned and the survivor is intact.
+    const delSa = await agent.delete(`/api/admin/users/${saPeerId}`).set("X-CSRF-Token", csrf);
     expect(delSa.status, JSON.stringify(delSa.body)).toBe(200);
+    expect(
+      await countRows("SELECT COUNT(*) AS c FROM users WHERE id = ? AND deleted_at IS NULL", [saPeerId]),
+    ).toBe(0);
+    expect(
+      await countRows("SELECT COUNT(*) AS c FROM users WHERE id = ? AND deleted_at IS NULL", [rootId]),
+    ).toBe(1);
+    expect(
+      await countRows(
+        "SELECT COUNT(*) AS c FROM user_roles ur JOIN roles r ON r.id = ur.role_id JOIN users u ON u.id = ur.user_id WHERE r.code = 'SUPER_ADMIN' AND u.status = 'ACTIVE' AND u.deleted_at IS NULL",
+        [],
+      ),
+    ).toBe(1);
   }, 180000);
 
   it("3: the deleted admin's live session dies with the account", async () => {

@@ -34,11 +34,36 @@ const ASSIGNABLE_ROLES = ["SUPER_ADMIN", "ADMIN", "STORE_ADMIN", "CUSTOMER"];
 const INVITABLE_ROLES = ["SUPER_ADMIN", "ADMIN", "STORE_ADMIN"];
 const ADMIN_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "STORE_ADMIN"]);
 
+/** Mirrors ROLE_RANK in the server's permissions service. The server
+ * enforces every rule; these ranks only shape the UI so an admin is
+ * never offered an action the server would refuse (owner
+ * user-management rules, 2026-12-08): invites may not exceed your own
+ * rank, role changes and removals are strictly-below-rank only — with
+ * the peer exception of 2026-12-09: a Super Admin is offered removal
+ * and role change on OTHER Super Admins (never themself, and never
+ * MFA reset, which stays strictly-below-rank); the server's
+ * last-active-Super-Admin guard has the final say there. */
+const ROLE_RANK: Record<string, number> = {
+  SUPER_ADMIN: 4,
+  ADMIN: 3,
+  STORE_ADMIN: 2,
+  CUSTOMER: 1,
+};
+
 function primaryRole(user: AdminUser): string {
   for (const role of ASSIGNABLE_ROLES) {
     if (user.roles.includes(role)) return role;
   }
   return "CUSTOMER";
+}
+
+/** Highest administrative rank a user holds (0 = no admin role). */
+function adminRank(user: { roles: string[] }): number {
+  let best = 0;
+  for (const role of user.roles) {
+    if (ADMIN_ROLES.has(role)) best = Math.max(best, ROLE_RANK[role] ?? 0);
+  }
+  return best;
 }
 
 export default function UsersScreen() {
@@ -179,6 +204,12 @@ export default function UsersScreen() {
   const superAdminSeats =
     users?.filter((u) => u.status === "ACTIVE" && u.roles.includes("SUPER_ADMIN")).length ?? 0;
 
+  // The signed-in admin's own rank: drives which invite roles are
+  // offered, whose role dropdown is editable, and whose Delete button
+  // shows — the same strictly-below / not-above rules the server
+  // enforces (see adminRank above).
+  const myRank = me ? adminRank(me) : 0;
+
   return (
     <div className="mx-auto max-w-5xl space-y-8">
       <div>
@@ -229,6 +260,27 @@ export default function UsersScreen() {
                 {users.map((user) => {
                   const isSelf = me?.id === user.id;
                   const hasAdminRole = user.roles.some((r) => ADMIN_ROLES.has(r));
+                  const targetRank = adminRank(user);
+                  // Strictly-below-rank rules (server-enforced; mirrored
+                  // here so refused actions are never offered): a role
+                  // can only be changed for, and an account only be
+                  // removed by, a higher-ranked admin. Accounts with no
+                  // admin role (customers) can be removed by any holder
+                  // of users.manage.
+                  const canManageTarget = targetRank === 0 || targetRank < myRank;
+                  // Peer exception (owner decision, 2026-12-09): a
+                  // Super Admin may also remove or re-role ANOTHER
+                  // Super Admin — the Delete button and the role
+                  // dropdown open up on peer Super Admin rows, and the
+                  // server's last-active guard (whose conflict error
+                  // surfaces in the banner like any other refusal)
+                  // decides. Own row is excluded, and MFA reset does
+                  // NOT get the exception: it keeps canManageTarget.
+                  const isPeerSuperAdmin =
+                    !isSelf &&
+                    myRank === ROLE_RANK.SUPER_ADMIN &&
+                    targetRank === ROLE_RANK.SUPER_ADMIN;
+                  const canRemoveOrReRole = canManageTarget || isPeerSuperAdmin;
                   return (
                     <tr key={user.id} className="border-t border-border bg-background">
                       <td className="px-4 py-3">
@@ -249,13 +301,24 @@ export default function UsersScreen() {
                             className={inputCls}
                             style={{ maxWidth: 190 }}
                             value={primaryRole(user)}
+                            disabled={!canRemoveOrReRole}
+                            title={
+                              canRemoveOrReRole
+                                ? undefined
+                                : isSelf
+                                  ? "You cannot change your own role."
+                                  : "Only a higher-ranked admin can change this account's role."
+                            }
                             aria-label={`Administrative role for ${user.email}`}
                             onChange={(e) => {
                               const role = e.target.value;
                               if (role !== primaryRole(user)) setRoleTarget({ user, role });
                             }}
                           >
-                            {ASSIGNABLE_ROLES.map((role) => (
+                            {ASSIGNABLE_ROLES.filter(
+                              (role) =>
+                                (ROLE_RANK[role] ?? 0) <= myRank || role === primaryRole(user),
+                            ).map((role) => (
                               <option key={role} value={role}>
                                 {role.replace(/_/g, " ")}
                               </option>
@@ -267,12 +330,12 @@ export default function UsersScreen() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <span className="inline-flex gap-1">
-                          {hasAdminRole && hasPermission("users.manage") && (
+                          {hasAdminRole && hasPermission("users.manage") && canManageTarget && (
                             <Btn size="sm" variant="ghost" onClick={() => setResetTarget(user)}>
                               <KeyRound size={14} /> Reset MFA
                             </Btn>
                           )}
-                          {hasPermission("users.manage") && !isSelf && (
+                          {hasPermission("users.manage") && !isSelf && canRemoveOrReRole && (
                             <Btn size="sm" variant="ghost" onClick={() => setDeleteTarget(user)}>
                               <Trash2 size={14} /> Delete
                             </Btn>
@@ -293,6 +356,7 @@ export default function UsersScreen() {
         <h2 className="font-display text-xl tracking-wide">Invitations</h2>
         {hasPermission("invitations.create") && (
           <InviteForm
+            myRank={myRank}
             onCreated={async (message) => {
               setNotice(message);
               await load();
@@ -327,7 +391,9 @@ export default function UsersScreen() {
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">{formatDateTime(invitation.expiresAt)}</td>
                     <td className="px-4 py-3 text-right">
-                      {invitation.status === "PENDING" && hasPermission("invitations.revoke") && (
+                      {invitation.status === "PENDING" &&
+                        hasPermission("invitations.revoke") &&
+                        (ROLE_RANK[invitation.role] ?? 0) <= myRank && (
                         <Btn
                           size="sm"
                           variant="ghost"
@@ -438,17 +504,25 @@ export default function UsersScreen() {
 }
 
 function InviteForm({
+  myRank,
   onCreated,
   onError,
   onStepUpRequired,
 }: {
+  /** The signed-in admin's rank: only roles at or below it are offered
+   * (the server refuses anything above — Super Admin invites any admin
+   * role, Admin invites Admin and Store Admin). */
+  myRank: number;
   onCreated: (message: string) => void;
   onError: (error: unknown) => void;
   /** Park a retry of this submission while the step-up modal verifies. */
   onStepUpRequired: (retry: () => Promise<void>) => void;
 }) {
+  const invitableRoles = INVITABLE_ROLES.filter((r) => (ROLE_RANK[r] ?? 0) <= myRank);
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState("ADMIN");
+  const [role, setRole] = useState(() =>
+    invitableRoles.includes("ADMIN") ? "ADMIN" : (invitableRoles[0] ?? "ADMIN"),
+  );
   const [busy, setBusy] = useState(false);
 
   const create = async () => {
@@ -485,7 +559,7 @@ function InviteForm({
       <div style={{ minWidth: 180 }}>
         <Field label="Role">
           <select className={inputCls} value={role} onChange={(e) => setRole(e.target.value)} aria-label="Invitation role">
-            {INVITABLE_ROLES.map((r) => (
+            {invitableRoles.map((r) => (
               <option key={r} value={r}>
                 {r.replace(/_/g, " ")}
               </option>

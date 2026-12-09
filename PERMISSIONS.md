@@ -49,7 +49,7 @@ later phases. Nothing here should be read as a claim that a control is already i
 | Role | How the account is created | MFA | Purpose |
 |---|---|---|---|
 | `SUPER_ADMIN` | One-time protected CLI bootstrap for the first account; thereafter only by invitation from an existing Super Admin | **Required (TOTP)** | Full system control: administrators, roles, invitations, all content, all store operations, settings, audit logs |
-| `ADMIN` | Invitation only (created by Super Admin) | **Required (TOTP)** | Website content administration: CMS pages/sections, museum content, news, foundation, media, navigation |
+| `ADMIN` | Invitation only (by a Super Admin, or by an Admin — Admins may invite Admin/Store Admin, 2026-12-08) | **Required (TOTP)** | Website content administration: CMS pages/sections, museum content, news, foundation, media, navigation; rank-bounded user administration (invite/remove below own rank) |
 | `STORE_ADMIN` | Invitation only (created by Super Admin) | **Required (TOTP)** | Store operations only: products, categories, inventory, orders, invoices, invoice templates, store settings |
 | `CUSTOMER` | Public registration **with mandatory email verification** (spec §7.1) | Not required (see §7) | Own profile, addresses, cart, checkout, own orders and invoices |
 
@@ -227,12 +227,12 @@ A "—" is enforced by the API regardless of what any UI shows.
 | `store.reports.export` | ✓ | ✓ | ✓ | — |
 | `store.settings.manage` | ✓ | — | ✓ | — |
 | `users.read` | ✓ | — | — | — |
-| `users.manage` | ✓ | — | — | — |
-| `roles.read` | ✓ | — | — | — |
+| `users.manage` | ✓ | ✓ | — | — |
+| `roles.read` | ✓ | ✓ | — | — |
 | `roles.manage` | ✓ | — | — | — |
-| `invitations.create` | ✓ | — | — | — |
-| `invitations.read` | ✓ | — | — | — |
-| `invitations.revoke` | ✓ | — | — | — |
+| `invitations.create` | ✓ | ✓ | — | — |
+| `invitations.read` | ✓ | ✓ | — | — |
+| `invitations.revoke` | ✓ | ✓ | — | — |
 | `audit.read` | ✓ | — | — | — |
 | `settings.manage` | ✓ | — | — | — |
 
@@ -251,12 +251,31 @@ A "—" is enforced by the API regardless of what any UI shows.
   a Store Admin "cannot edit website CMS pages, publish museum content, manage administrator roles,
   access Super Admin configuration, or view full system audit logs." Their view of customer data is
   limited to what `store.orders.read` returns for fulfilment — they do **not** get `users.read`.
-- **ADMIN has no user/role/invitation/audit/settings permissions.** Spec §9.2: an Admin "cannot
-  manage administrator accounts, assign roles, or access full Super Admin audit logs." The spec's
-  phrase "manage website settings explicitly granted to this role" is implemented as follows:
-  individual, named site-content settings (e.g. opening hours shown on the About page) live in the
-  CMS as content and are editable via CMS permissions; the global `settings.manage` permission
-  itself remains Super Admin only. Any exception must be a new, narrowly named permission granted
+- **ADMIN user administration is an owner-granted exception (2026-12-08), rank-bounded.** Spec
+  §9.2 originally gave Admin no user/role/invitation permissions ("cannot manage administrator
+  accounts, assign roles, or access full Super Admin audit logs"). The owner's user-management
+  rules of 2026-12-08 supersede that for the invitation/removal bundle only: ADMIN now holds
+  `roles.read`, `users.manage` and `invitations.create/read/revoke` (seed matrix + migration
+  0031), so an Admin can invite Admin and Store Admin accounts and remove Store Admin accounts.
+  The services bound every power by rank — invites never exceed the inviter's own rank, removals
+  and MFA resets are strictly-below-rank, and role assignment (`roles.manage`), `audit.read` and
+  `settings.manage` remain Super Admin only.
+- **Super Admin peer exception (owner decision, 2026-12-09).** Removal (requirement 4) and role
+  change each carry one exception to the strictly-below-rank rule: a Super Admin may remove or
+  demote ANOTHER Super Admin, provided at least one other active Super Admin remains afterwards.
+  The rank guards in `deleteUser` / `assignRole` (`roles.service.ts`) lift only for that pair;
+  the last-active-Super-Admin guard — the locked count inside the delete/demotion transaction —
+  is the binding protection, so the final active Super Admin can never be removed or demoted.
+  Self-removal and self-demotion get no exception. MFA reset deliberately gets NO exception: it
+  stays strictly-below-rank, so a peer Super Admin who loses their authenticator is recovered by
+  removal + re-invitation, never by a peer reset. (Adopted on the owner's call after an external
+  design review: irremovable Super Admin seats were the greater operational risk — a compromised
+  or departed Super Admin, or the bootstrap placeholder, could otherwise never be retired
+  in-product.) The spec's phrase "manage website settings
+  explicitly granted to this role" is implemented as follows: individual, named site-content
+  settings (e.g. opening hours shown on the About page) live in the CMS as content and are
+  editable via CMS permissions; the global `settings.manage` permission itself remains Super
+  Admin only. Any further exception must be a new, narrowly named permission granted
   explicitly — never a silent widening of ADMIN.
 - **CUSTOMER has no administrative permissions at all**, and public (unauthenticated) read access to
   *published* pages and *enabled* products is not a permission — it is the public API surface, which

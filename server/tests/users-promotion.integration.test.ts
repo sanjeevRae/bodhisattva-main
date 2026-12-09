@@ -9,7 +9,10 @@
  * chain the SPA depends on. This suite drives the exact request
  * sequence the SPA makes:
  *   A  fresh MFA enrolment session promotes immediately;
- *   B  re-login + MFA verify session promotes/demotes;
+ *   B  re-login + MFA verify session works, and a Super Admin CAN
+ *      demote a peer Super Admin while another active Super Admin
+ *      remains (peer exception, owner decision 2026-12-09); the test
+ *      re-promotes the target so D and F keep their cast;
  *   C  stale step-up → 403 → POST /api/auth/mfa/step-up → retry works;
  *   D  the promoted user's OWN fresh login yields the new role
  *      (sessions are revoked on role change, so this is the moment
@@ -189,14 +192,47 @@ describe.skipIf(!RUN)("users promotion via real logins (integration)", () => {
     expect(target?.roles).toContain("SUPER_ADMIN");
   }, 120000);
 
-  it("B: re-login + MFA verify session can demote back (fresh step-up)", async () => {
+  it("B: re-login + MFA verify session works, and a peer Super Admin can be demoted while another remains (2026-12-09)", async () => {
     const { admin, csrf } = await rootAgent();
+    // Owner decision 2026-12-09 (peer exception): role changes are
+    // strictly-below-rank EXCEPT that a Super Admin may demote another
+    // Super Admin while at least one other active Super Admin
+    // remains. The target was promoted to SUPER_ADMIN in A, so root
+    // and target are the two active Super Admins: the demotion now
+    // succeeds (the last-active floor is the binding check), where
+    // the 2026-12-08 rank guard refused it outright.
     const put = await admin
       .put(`/api/admin/users/${targetId}/roles`)
       .set("X-CSRF-Token", csrf)
       .send({ role: "STORE_ADMIN" });
     expect(put.status, JSON.stringify(put.body)).toBe(200);
     expect(put.body.changed).toBe(true);
+
+    const list = await admin.get("/api/admin/users?page=1&pageSize=50");
+    const demoted = (list.body.items as Array<{ id: number; roles: string[] }>).find(
+      (u) => u.id === targetId,
+    );
+    expect(demoted?.roles).toContain("STORE_ADMIN");
+    expect(demoted?.roles).not.toContain("SUPER_ADMIN");
+
+    // Self-demotion gets no exception: root still cannot demote
+    // themself (the rank guard refuses before the floor is reached).
+    const [rootRows] = await handle.pool.query("SELECT id FROM users WHERE email_normalized = ?", [ROOT]);
+    const rootId = (rootRows as Array<{ id: number }>)[0].id;
+    const selfDemote = await admin
+      .put(`/api/admin/users/${rootId}/roles`)
+      .set("X-CSRF-Token", csrf)
+      .send({ role: "ADMIN" });
+    expect(selfDemote.status, JSON.stringify(selfDemote.body)).toBe(403);
+    expect(JSON.stringify(selfDemote.body)).toContain("at or above your own");
+
+    // Restore the cast for D and F: root re-promotes the target.
+    const restore = await admin
+      .put(`/api/admin/users/${targetId}/roles`)
+      .set("X-CSRF-Token", csrf)
+      .send({ role: "SUPER_ADMIN" });
+    expect(restore.status, JSON.stringify(restore.body)).toBe(200);
+    expect(restore.body.changed).toBe(true);
   }, 120000);
 
   it("C: stale step-up 403s, step-up endpoint re-stamps, retry succeeds", async () => {
@@ -206,10 +242,13 @@ describe.skipIf(!RUN)("users promotion via real logins (integration)", () => {
       "UPDATE user_sessions SET step_up_at = DATE_SUB(NOW(3), INTERVAL 31 MINUTE) WHERE revoked_at IS NULL",
     );
 
+    // target2 (STORE_ADMIN, below root) is promoted to ADMIN here —
+    // the step-up flow is what is under test, and test F needs the
+    // Super Admin seats left at 2 (root + target) for its race.
     const put1 = await admin
-      .put(`/api/admin/users/${targetId}/roles`)
+      .put(`/api/admin/users/${target2Id}/roles`)
       .set("X-CSRF-Token", csrf)
-      .send({ role: "SUPER_ADMIN" });
+      .send({ role: "ADMIN" });
     expect(put1.status).toBe(403);
     expect(JSON.stringify(put1.body)).toContain("recent MFA verification");
 
@@ -221,9 +260,9 @@ describe.skipIf(!RUN)("users promotion via real logins (integration)", () => {
     expect(stepUp.status, JSON.stringify(stepUp.body)).toBe(200);
 
     const put2 = await admin
-      .put(`/api/admin/users/${targetId}/roles`)
+      .put(`/api/admin/users/${target2Id}/roles`)
       .set("X-CSRF-Token", csrf)
-      .send({ role: "SUPER_ADMIN" });
+      .send({ role: "ADMIN" });
     expect(put2.status, JSON.stringify(put2.body)).toBe(200);
     expect(put2.body.changed).toBe(true);
   }, 180000);

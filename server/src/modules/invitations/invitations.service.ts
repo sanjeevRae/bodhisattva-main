@@ -4,7 +4,11 @@
  *
  * Rules enforced here:
  *  - Only administrative roles can be invited (never CUSTOMER), and an
- *    inviter can never grant a role above their own highest role.
+ *    inviter can never grant a role above their own highest role
+ *    (owner user-management rules, 2026-12-08: Super Admin invites any
+ *    admin role, Admin invites Admin and Store Admin, Store Admin
+ *    holds no invitations.* permission at all). Revoking follows the
+ *    same cap: nobody revokes an invitation for a role above their own.
  *  - The token is a ≥256-bit CSPRNG value; only its SHA-256 hash is stored.
  *    The raw token exists only in this return value and the email.
  *  - One live invitation per email: re-issue revokes predecessors.
@@ -20,6 +24,7 @@
  */
 import { AppError } from "@bodhisattva/shared/errors";
 import type { PaginationParams } from "@bodhisattva/shared/pagination";
+import { isRole } from "@bodhisattva/shared/permissions";
 import { and, count, desc, eq, gt, isNull } from "drizzle-orm";
 import type { AppConfig } from "../../config/env.js";
 import { MAX_SUPER_ADMINS } from "../../config/limits.js";
@@ -305,6 +310,21 @@ export async function revokeInvitation(
     .where(eq(invitations.id, invitationId))
     .limit(1);
   if (!existing) throw AppError.notFound("Invitation not found.");
+
+  // Rank cap (mirrors createInvitation): an actor cannot revoke an
+  // invitation for a role above their own highest role — otherwise a
+  // lower-ranked admin could silently kill a Super Admin invitation
+  // they could never have created.
+  const actorHighest = getHighestRole(await getUserRoles(db, actor.userId));
+  if (
+    isRole(existing.roleCode) &&
+    (!actorHighest || ROLE_RANK[actorHighest] < ROLE_RANK[existing.roleCode])
+  ) {
+    throw AppError.forbidden(
+      "You cannot revoke an invitation for a role above your own.",
+    );
+  }
+
   if (existing.invitation.acceptedAt || existing.invitation.revokedAt) {
     throw new AppError(
       "INVALID_STATE_TRANSITION",

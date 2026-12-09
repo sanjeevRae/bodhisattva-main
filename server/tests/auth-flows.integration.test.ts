@@ -443,12 +443,23 @@ describe.skipIf(!RUN)("Phase 2 auth flows (integration)", () => {
     expect(inviteeLogin.status).toBe(200);
     expect(inviteeLogin.body.authLevel).toBe("enrolment_required");
 
-    // The only Super Admin cannot be demoted.
+    // The only Super Admin cannot be demoted. Since the owner's
+    // 2026-12-08 rank rules, the refusal is the 403 rank guard (an
+    // actor cannot change a role at or above their own — here the
+    // actor IS the target); the last-Super-Admin floor guard (409)
+    // remains in the service behind it as defence-in-depth. The
+    // invariant under test is unchanged: the demotion is refused and
+    // root keeps the role.
     const demote = await admin
       .put(`/api/admin/users/${rootId}/roles`)
       .set("X-CSRF-Token", csrf)
       .send({ role: "ADMIN" });
-    expect(demote.status).toBe(409);
+    expect(demote.status).toBe(403);
+    const users = await admin.get("/api/admin/users?page=1&pageSize=50");
+    const root = (users.body.items as Array<{ id: number; roles: string[] }>).find(
+      (u) => u.id === rootId,
+    );
+    expect(root?.roles).toContain("SUPER_ADMIN");
   }, 120000);
 
   it("requires a fresh TOTP at login for the MFA-enabled admin and rejects replay within the same step", async () => {

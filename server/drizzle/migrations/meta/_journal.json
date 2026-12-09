@@ -218,6 +218,13 @@
       "when": 1796702400000,
       "tag": "0030_ticket_settings_visibility",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "5",
+      "when": 1796713200000,
+      "tag": "0031_roles_baseline_and_admin_user_management",
+      "breakpoints": true
     }
   ]
 }

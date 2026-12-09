@@ -31,7 +31,7 @@ import {
 import type { AuthContext } from "../../middleware/authorization.js";
 import { createRateLimiter } from "../../security/rate-limit.js";
 import { AUDIT_ACTIONS, writeAudit } from "../../services/audit.js";
-import { getUserRoles, isAdminRole, getHighestRole } from "../../services/permissions.js";
+import { getUserRoles, isAdminRole, getHighestRole, ROLE_RANK } from "../../services/permissions.js";
 import {
   createSessionService,
   setSessionCookie,
@@ -588,6 +588,27 @@ export async function resetMfaForUser(
     .where(eq(users.id, targetUserId))
     .limit(1);
   if (!target) throw AppError.notFound("User not found.");
+
+  // Rank guard (owner user-management rules, 2026-12-08): an MFA reset
+  // deletes the target's credentials and revokes every session, so it
+  // is a strictly-below-rank action like account removal. This check
+  // became load-bearing when ADMIN gained users.manage (migration
+  // 0031): before that only Super Admins could reach this code at all;
+  // without the guard an Admin could reset a Super Admin's MFA.
+  const targetRoles = await getUserRoles(db, targetUserId);
+  const targetAdmin =
+    targetRoles
+      .filter((r) => isAdminRole(r))
+      .sort((a, b) => ROLE_RANK[b] - ROLE_RANK[a])[0] ?? null;
+  const actorHighest = getHighestRole(await getUserRoles(db, actor.userId));
+  if (
+    targetAdmin &&
+    (!actorHighest || ROLE_RANK[actorHighest] <= ROLE_RANK[targetAdmin])
+  ) {
+    throw AppError.forbidden(
+      "You can only reset two-factor authentication for an account whose role is below your own.",
+    );
+  }
 
   await db.transaction(async (tx) => {
     await tx

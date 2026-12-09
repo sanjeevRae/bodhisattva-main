@@ -4,6 +4,13 @@
  * Role assignment rules:
  *  - The actor needs `roles.manage` (route gate) AND cannot grant a role
  *    above their own highest role.
+ *  - Rank guard (owner user-management rules, 2026-12-08): the actor
+ *    cannot change the administrative role of an account whose current
+ *    role is at or above their own — role change must never be a
+ *    backdoor around the removal rules. Peer exception (owner decision
+ *    2026-12-09): a SUPER_ADMIN may change ANOTHER Super Admin's role;
+ *    the last-active-Super-Admin floor below is then the binding
+ *    protection. Self-targeted changes get no exception.
  *  - A user holds at most one administrative role (plus CUSTOMER);
  *    assigning replaces the administrative role and leaves the CUSTOMER
  *    membership alone, except assigning CUSTOMER, which clears all
@@ -222,6 +229,35 @@ export async function assignRole(
       .sort((a, b) => ROLE_RANK[b] - ROLE_RANK[a])[0] ?? null;
   const newAdmin: Role | null = role === "CUSTOMER" ? null : role;
 
+  // Rank guard (owner user-management rules, 2026-12-08): an actor may
+  // only change the administrative role of an account that ranks
+  // STRICTLY BELOW them. The grant cap above is not sufficient on its
+  // own: it compares the actor to the NEW role, so an ADMIN demoting a
+  // SUPER_ADMIN to STORE_ADMIN passed it ("the granted role is below
+  // the actor") whenever the last-Super-Admin floor did not apply —
+  // role change was a backdoor around the removal rules.
+  //
+  // Peer exception (owner decision, 2026-12-09): a SUPER_ADMIN may
+  // change ANOTHER Super Admin's role — with the rank guard lifted for
+  // that pair, the last-active-Super-Admin floor below (pre-check and
+  // the locked in-transaction count) becomes the binding protection:
+  // the demotion proceeds only while another active Super Admin
+  // remains. Self-targeted changes are excluded from the exception, so
+  // no new self-demotion path opens.
+  const peerSuperAdmin =
+    actorHighest === "SUPER_ADMIN" &&
+    currentAdmin === "SUPER_ADMIN" &&
+    targetUserId !== actor.userId;
+  if (
+    currentAdmin &&
+    (!actorHighest || ROLE_RANK[actorHighest] <= ROLE_RANK[currentAdmin]) &&
+    !peerSuperAdmin
+  ) {
+    throw AppError.forbidden(
+      "You cannot change the role of an account whose role is at or above your own.",
+    );
+  }
+
   // Last-active-Super-Admin protection (A6): demoting the only active
   // SUPER_ADMIN would lock the platform out of its own administration.
   if (currentAdmin === "SUPER_ADMIN" && newAdmin !== "SUPER_ADMIN") {
@@ -403,12 +439,17 @@ export interface DeleteUserResult {
  * Orders keep their own immutable delivery snapshots, so fulfilment
  * never depends on the deleted profile.
  *
- * Guards: the actor cannot delete themself; an actor cannot delete an
- * account whose highest administrative role outranks their own (the
- * same privilege cap as role assignment); the last active
- * SUPER_ADMIN cannot be deleted — enforced inside the transaction
- * under the same FOR UPDATE lock on Super Admin assignment rows that
- * serializes promotions and demotions.
+ * Guards: the actor cannot delete themself; removal is
+ * STRICTLY-BELOW-rank (owner user-management rules, 2026-12-08): a
+ * Super Admin removes Admins and Store Admins, an Admin removes Store
+ * Admins, and nobody removes a peer or higher-ranked account — with
+ * ONE exception (owner decision, 2026-12-09): a Super Admin may
+ * remove ANOTHER Super Admin, provided at least one other active
+ * Super Admin remains afterwards. For that peer path the last-active
+ * SUPER_ADMIN guard inside the transaction (shared lock + count) is
+ * the binding protection, not defence-in-depth. An account with no
+ * administrative role (a customer) may be removed by any holder of
+ * users.manage.
  *
  * The audit row stores the target id, the actor, and the account's
  * prior roles and status — deliberately NOT the email address, and
@@ -447,15 +488,23 @@ export async function deleteUser(
       .filter((r) => isAdminRole(r))
       .sort((a, b) => ROLE_RANK[b] - ROLE_RANK[a])[0] ?? null;
 
-  // Privilege cap (mirrors assignRole): nobody deletes an account that
-  // outranks them.
+  // Rank rule (owner user-management rules, 2026-12-08): removal is
+  // strictly-below-rank only — see the doc comment above. Peer
+  // exception (owner decision, 2026-12-09): a Super Admin may remove
+  // another Super Admin; self-deletion is already refused above, so
+  // the exception can only ever pair two distinct Super Admins, and
+  // the in-transaction last-active guard below then decides whether
+  // the removal may proceed.
   const actorHighest = getHighestRole(await getUserRoles(db, actor.userId));
+  const peerSuperAdmin =
+    actorHighest === "SUPER_ADMIN" && targetAdmin === "SUPER_ADMIN";
   if (
     targetAdmin &&
-    (!actorHighest || ROLE_RANK[actorHighest] < ROLE_RANK[targetAdmin])
+    (!actorHighest || ROLE_RANK[actorHighest] <= ROLE_RANK[targetAdmin]) &&
+    !peerSuperAdmin
   ) {
     throw AppError.forbidden(
-      "You cannot delete an account with a higher role than your own.",
+      "You can only remove an account whose role is below your own.",
     );
   }
 
@@ -466,6 +515,10 @@ export async function deleteUser(
     // Last-active-Super-Admin invariant under the shared lock: lock
     // every SUPER_ADMIN assignment row so a concurrent promotion,
     // demotion or deletion cannot interleave with the count below.
+    // Since the 2026-12-09 peer exception this guard is what actually
+    // authorizes a Super Admin deleting a peer: the count includes
+    // the target, so it passes exactly when at least one OTHER active
+    // Super Admin (in practice the actor) remains afterwards.
     if (targetAdmin === "SUPER_ADMIN" && target.status === "ACTIVE") {
       const [saRole] = await tx
         .select({ id: rolesTable.id })

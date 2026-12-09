@@ -238,7 +238,7 @@ export function createRolesRouter(deps: RolesRouterDeps): Router {
  *   delete:
  *     tags: [Roles & Users]
  *     summary: Delete a user account
- *     description: Tombstones and pseudonymizes the account (the row is kept for order and audit history; the identity, credentials, roles, cart and saved addresses are removed and all sessions are revoked). Requires the users.manage permission and a recent step-up. An account cannot delete itself, a lower-ranked actor cannot delete a higher-ranked account, and the last active Super Admin cannot be deleted.
+ *     description: Tombstones and pseudonymizes the account (the row is kept for order and audit history; the identity, credentials, roles, cart and saved addresses are removed and all sessions are revoked). Requires the users.manage permission and a recent step-up. An account cannot delete itself, and removal is strictly-below-rank (a Super Admin removes Admins and Store Admins, an Admin removes Store Admins; higher-ranked accounts cannot be removed) — with one exception (owner decision 2026-12-09): a Super Admin may remove another Super Admin while at least one other active Super Admin remains, which the last-active-Super-Admin guard enforces under lock.
  *     operationId: usersDelete
  *     security:
  *       - cookieAuth: []
