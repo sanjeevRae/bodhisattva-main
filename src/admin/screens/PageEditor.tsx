@@ -3,7 +3,7 @@
  *
  * Left: section navigator (dnd-kit drag reorder, visibility, duplicate,
  * delete, add from the 22-type library). Centre: live canvas rendering
- * the REAL PageRenderer components at desktop/tablet/mobile widths —
+ * the REAL public page in a true device-width iframe (PagePreview) —
  * never a mock. Right: property inspector driven by field-specs.ts.
  *
  * Editing model: local draft state over the server's draft revision.
@@ -57,6 +57,7 @@ import {
   Undo2,
 } from "lucide-react";
 import PageRenderer from "../../app/components/PageRenderer";
+import PagePreview, { type PreviewDevice } from "./PagePreview";
 import {
   getCollections,
   getExhibitions,
@@ -126,13 +127,7 @@ function toPayload(sections: LocalSection[]) {
 }
 
 type SaveState = "saved" | "unsaved" | "saving" | "conflict" | "error";
-type Device = "desktop" | "tablet" | "mobile";
-
-const DEVICE_WIDTH: Record<Device, string> = {
-  desktop: "100%",
-  tablet: "768px",
-  mobile: "390px",
-};
+type Device = PreviewDevice;
 
 export default function PageEditor() {
   const params = useParams();
@@ -318,8 +313,10 @@ export default function PageEditor() {
     setHistoryTick((t) => t + 1);
   }, [restoreFromJson]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  // Shared by the editor window and keydowns forwarded from inside
+  // the centre preview iframe (focus there would otherwise swallow undo).
+  const onEditorKeyDown = useCallback(
+    (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.key.toLowerCase() !== "z") return;
       const target = e.target as HTMLElement | null;
@@ -328,10 +325,14 @@ export default function PageEditor() {
       e.preventDefault();
       if (e.shiftKey) redo();
       else undo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo]);
+    },
+    [undo, redo],
+  );
+
+  useEffect(() => {
+    window.addEventListener("keydown", onEditorKeyDown);
+    return () => window.removeEventListener("keydown", onEditorKeyDown);
+  }, [onEditorKeyDown]);
 
   const updateSection = useCallback(
     (uid: string, patch: Partial<LocalSection>, structural = false) => {
@@ -351,13 +352,10 @@ export default function PageEditor() {
   // sat below them, the loading → loaded transition changed the hook
   // count and React threw "Rendered more hooks than during the
   // previous render", blanking the editor (fixed 2026-11-20).
+  const [scrollRequest, setScrollRequest] = useState<{ uid: string; nonce: number } | null>(null);
   const selectAndScroll = useCallback((uid: string) => {
     setSelectedUid(uid);
-    requestAnimationFrame(() => {
-      document
-        .querySelector(`[data-canvas-section="${uid}"]`)
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    setScrollRequest({ uid, nonce: Date.now() });
   }, []);
 
   const save = useCallback(async (): Promise<boolean> => {
@@ -690,69 +688,25 @@ export default function PageEditor() {
           </DndContext>
         </div>
 
-        {/* Canvas */}
+        {/* Canvas — only this centre preview changed (Meena, 2026-12-27):
+            the outer panel and everything around it stay exactly as they
+            were; inside, PagePreview renders the real page at the true
+            device width. The frame height matches the old canvas's
+            visual dominance; the page scrolls inside it. */}
         <div className="min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
-          <div
-            className="isolate mx-auto bg-background shadow-sm transition-[max-width] duration-200"
-            style={{ maxWidth: DEVICE_WIDTH[device] }}
-          >
-            {sections.map((section, index) => (
-              <div
-                key={section.uid}
-                data-canvas-section={section.uid}
-                role="button"
-                tabIndex={0}
-                aria-label={`Select section ${index + 1}: ${SECTION_SPECS[section.type]?.name ?? section.type}`}
-                className={cx(
-                  "group/canvas relative scroll-mt-24 cursor-pointer",
-                  section.uid === selectedUid && "outline outline-2 -outline-offset-2 outline-accent",
-                )}
-                onClickCapture={(e) => {
-                  setSelectedUid(section.uid);
-                  const interactive = (e.target as HTMLElement).closest("a,button,input,textarea,select,label");
-                  if (interactive) e.preventDefault();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") setSelectedUid(section.uid);
-                }}
-                onSubmitCapture={(e) => e.preventDefault()}
-              >
-                {section.uid === selectedUid && (
-                  <span className="absolute left-2 top-2 z-20 rounded-sm bg-accent px-2 py-0.5 font-mono text-[0.6rem] tracking-[0.14em] uppercase text-accent-foreground">
-                    {SECTION_SPECS[section.type]?.name ?? section.type}
-                  </span>
-                )}
-                {!section.isVisible && (
-                  <span className="absolute right-2 top-2 z-20 rounded-sm bg-primary px-2 py-0.5 font-mono text-[0.6rem] tracking-[0.14em] uppercase text-primary-foreground">
-                    Hidden
-                  </span>
-                )}
-                <div className={cx(!section.isVisible && "pointer-events-none opacity-40")}>
-                  <PageRenderer
-                    moduleData={moduleData}
-                    page={{
-                      slug: page.slug,
-                      title: page.title,
-                      seoTitle: null,
-                      metaDescription: null,
-                      sections: [
-                        {
-                          type: section.type,
-                          sortOrder: index,
-                          config: section.config,
-                          design: section.design,
-                        },
-                      ],
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-            {sections.length === 0 && (
-              <div className="py-20 text-center text-sm text-muted-foreground">
-                This page has no sections. Add one from the library.
-              </div>
-            )}
+          <div className="h-[calc(100vh-10.25rem)] min-h-[560px]">
+            <PagePreview
+              slug={page.slug}
+              title={page.title}
+              sections={sections}
+              moduleData={moduleData}
+              device={device}
+              selectable
+              selectedUid={selectedUid}
+              onSelectSection={setSelectedUid}
+              scrollRequest={scrollRequest}
+              onPreviewKeyDown={onEditorKeyDown}
+            />
           </div>
         </div>
 
