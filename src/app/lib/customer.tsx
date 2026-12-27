@@ -163,6 +163,45 @@ export function useCustomer(): CustomerContextValue {
   return ctx;
 }
 
+/**
+ * Inert customer context for the admin page preview. It deliberately
+ * performs no session/cart fetches and every mutation is a no-op, so
+ * rendering the real Nav/shop chrome in the editor can never sign a
+ * visitor in, open a cart, or change server state.
+ */
+export function PreviewCustomerProvider({ children }: { children: ReactNode }) {
+  const value = useMemo<CustomerContextValue>(
+    () => ({
+      status: "anonymous",
+      user: null,
+      login: async () => ({ ok: false, reason: "error", message: "Preview only." }),
+      logout: async () => undefined,
+      refreshSession: async () => undefined,
+      cart: null,
+      cartCount: 0,
+      refreshCart: async () => undefined,
+      addToCart: async () => {
+        throw new Error("Preview only.");
+      },
+      updateCartItem: async () => {
+        throw new Error("Preview only.");
+      },
+      removeCartItem: async () => {
+        throw new Error("Preview only.");
+      },
+      clearCart: async () => {
+        throw new Error("Preview only.");
+      },
+      cartOpen: false,
+      setCartOpen: () => undefined,
+      addToCartGated: async () => false,
+      completePendingIntent: async () => null,
+    }),
+    [],
+  );
+  return <CustomerContext.Provider value={value}>{children}</CustomerContext.Provider>;
+}
+
 export function CustomerProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<CustomerStatus>("loading");
   const [user, setUser] = useState<CustomerUser | null>(null);

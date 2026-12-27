@@ -3,8 +3,10 @@
  *
  * Left: section navigator (dnd-kit drag reorder, visibility, duplicate,
  * delete, add from the 22-type library). Centre: live canvas rendering
- * the REAL PageRenderer components at desktop/tablet/mobile widths —
- * never a mock. Right: property inspector driven by field-specs.ts.
+ * the REAL public page (Nav, page wrapper, all draft sections together,
+ * Footer) inside a true device-viewport iframe (PagePreview) — never a
+ * mock, and never a max-width div pretending to be a phone. Right:
+ * property inspector driven by field-specs.ts.
  *
  * Editing model: local draft state over the server's draft revision.
  * Saves PUT the whole section list with the loaded revision id AND
@@ -56,14 +58,13 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import PageRenderer from "../../app/components/PageRenderer";
+import PagePreview, { DEVICE_VIEWPORTS, type PreviewDevice } from "./PagePreview";
 import {
   getCollections,
   getExhibitions,
   getFeaturedProducts,
   getFoundation,
   getNewsPayload,
-  type CmsPage,
   type ModuleData,
 } from "../../app/lib/api";
 import { ApiError, pagePath, pagesApi } from "../api";
@@ -126,13 +127,7 @@ function toPayload(sections: LocalSection[]) {
 }
 
 type SaveState = "saved" | "unsaved" | "saving" | "conflict" | "error";
-type Device = "desktop" | "tablet" | "mobile";
-
-const DEVICE_WIDTH: Record<Device, string> = {
-  desktop: "100%",
-  tablet: "768px",
-  mobile: "390px",
-};
+type Device = PreviewDevice;
 
 export default function PageEditor() {
   const params = useParams();
@@ -318,8 +313,10 @@ export default function PageEditor() {
     setHistoryTick((t) => t + 1);
   }, [restoreFromJson]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  // Shared by the editor window and keydowns forwarded from inside
+  // the preview iframe (focus there would otherwise swallow undo).
+  const onEditorKeyDown = useCallback(
+    (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.key.toLowerCase() !== "z") return;
       const target = e.target as HTMLElement | null;
@@ -328,10 +325,14 @@ export default function PageEditor() {
       e.preventDefault();
       if (e.shiftKey) redo();
       else undo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo]);
+    },
+    [undo, redo],
+  );
+
+  useEffect(() => {
+    window.addEventListener("keydown", onEditorKeyDown);
+    return () => window.removeEventListener("keydown", onEditorKeyDown);
+  }, [onEditorKeyDown]);
 
   const updateSection = useCallback(
     (uid: string, patch: Partial<LocalSection>, structural = false) => {
@@ -351,13 +352,10 @@ export default function PageEditor() {
   // sat below them, the loading → loaded transition changed the hook
   // count and React threw "Rendered more hooks than during the
   // previous render", blanking the editor (fixed 2026-11-20).
+  const [scrollRequest, setScrollRequest] = useState<{ uid: string; nonce: number } | null>(null);
   const selectAndScroll = useCallback((uid: string) => {
     setSelectedUid(uid);
-    requestAnimationFrame(() => {
-      document
-        .querySelector(`[data-canvas-section="${uid}"]`)
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    setScrollRequest({ uid, nonce: Date.now() });
   }, []);
 
   const save = useCallback(async (): Promise<boolean> => {
@@ -594,12 +592,12 @@ export default function PageEditor() {
             <Redo2 size={15} />
           </button>
         </div>
-        <div className="flex rounded-sm border border-border" role="group" aria-label="Preview width">
+        <div className="flex rounded-sm border border-border" role="group" aria-label="Preview device">
           {(
             [
-              ["desktop", Monitor, "Desktop width"],
-              ["tablet", Tablet, "Tablet width (768px)"],
-              ["mobile", Smartphone, "Mobile width (390px)"],
+              ["desktop", Monitor, `Desktop preview (${DEVICE_VIEWPORTS.desktop.width}×${DEVICE_VIEWPORTS.desktop.height})`],
+              ["tablet", Tablet, `Tablet preview (${DEVICE_VIEWPORTS.tablet.width}×${DEVICE_VIEWPORTS.tablet.height})`],
+              ["mobile", Smartphone, `Mobile preview (${DEVICE_VIEWPORTS.mobile.width}×${DEVICE_VIEWPORTS.mobile.height})`],
             ] as Array<[Device, typeof Monitor, string]>
           ).map(([value, Icon, label]) => (
             <button
@@ -690,70 +688,20 @@ export default function PageEditor() {
           </DndContext>
         </div>
 
-        {/* Canvas */}
-        <div className="min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
-          <div
-            className="isolate mx-auto bg-background shadow-sm transition-[max-width] duration-200"
-            style={{ maxWidth: DEVICE_WIDTH[device] }}
-          >
-            {sections.map((section, index) => (
-              <div
-                key={section.uid}
-                data-canvas-section={section.uid}
-                role="button"
-                tabIndex={0}
-                aria-label={`Select section ${index + 1}: ${SECTION_SPECS[section.type]?.name ?? section.type}`}
-                className={cx(
-                  "group/canvas relative scroll-mt-24 cursor-pointer",
-                  section.uid === selectedUid && "outline outline-2 -outline-offset-2 outline-accent",
-                )}
-                onClickCapture={(e) => {
-                  setSelectedUid(section.uid);
-                  const interactive = (e.target as HTMLElement).closest("a,button,input,textarea,select,label");
-                  if (interactive) e.preventDefault();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") setSelectedUid(section.uid);
-                }}
-                onSubmitCapture={(e) => e.preventDefault()}
-              >
-                {section.uid === selectedUid && (
-                  <span className="absolute left-2 top-2 z-20 rounded-sm bg-accent px-2 py-0.5 font-mono text-[0.6rem] tracking-[0.14em] uppercase text-accent-foreground">
-                    {SECTION_SPECS[section.type]?.name ?? section.type}
-                  </span>
-                )}
-                {!section.isVisible && (
-                  <span className="absolute right-2 top-2 z-20 rounded-sm bg-primary px-2 py-0.5 font-mono text-[0.6rem] tracking-[0.14em] uppercase text-primary-foreground">
-                    Hidden
-                  </span>
-                )}
-                <div className={cx(!section.isVisible && "pointer-events-none opacity-40")}>
-                  <PageRenderer
-                    moduleData={moduleData}
-                    page={{
-                      slug: page.slug,
-                      title: page.title,
-                      seoTitle: null,
-                      metaDescription: null,
-                      sections: [
-                        {
-                          type: section.type,
-                          sortOrder: index,
-                          config: section.config,
-                          design: section.design,
-                        },
-                      ],
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-            {sections.length === 0 && (
-              <div className="py-20 text-center text-sm text-muted-foreground">
-                This page has no sections. Add one from the library.
-              </div>
-            )}
-          </div>
+        {/* Canvas — true device-viewport iframe preview (PagePreview) */}
+        <div className="sticky top-[4.25rem] min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
+          <PagePreview
+            slug={page.slug}
+            title={page.title}
+            sections={sections}
+            moduleData={moduleData}
+            device={device}
+            selectable
+            selectedUid={selectedUid}
+            onSelectSection={setSelectedUid}
+            scrollRequest={scrollRequest}
+            onPreviewKeyDown={onEditorKeyDown}
+          />
         </div>
 
         {/* Inspector */}
@@ -866,22 +814,49 @@ export default function PageEditor() {
         </div>
       </Modal>
 
-      {/* Draft preview */}
+      {/* Draft preview — same true-viewport frame as the canvas */}
       <Modal open={preview !== null} onClose={() => setPreview(null)} title="Draft preview" wide>
         {preview && (
-          <div className="overflow-hidden rounded-sm border border-border">
-            <div className="border-b border-border bg-secondary px-3 py-1.5 font-mono text-[0.62rem] tracking-[0.14em] uppercase text-muted-foreground">
-              Unpublished draft — revision {preview.revisionId}
+          <div>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[0.62rem] tracking-[0.14em] uppercase text-muted-foreground">
+                Unpublished draft — revision {preview.revisionId}
+              </span>
+              <div className="flex-1" />
+              <div className="flex rounded-sm border border-border" role="group" aria-label="Draft preview device">
+                {(
+                  [
+                    ["desktop", Monitor],
+                    ["tablet", Tablet],
+                    ["mobile", Smartphone],
+                  ] as Array<[Device, typeof Monitor]>
+                ).map(([value, Icon]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-label={`${DEVICE_VIEWPORTS[value].label} preview (${DEVICE_VIEWPORTS[value].width}×${DEVICE_VIEWPORTS[value].height})`}
+                    aria-pressed={device === value}
+                    className={cx("p-1.5", device === value ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
+                    onClick={() => setDevice(value)}
+                  >
+                    <Icon size={15} />
+                  </button>
+                ))}
+              </div>
             </div>
-            <PageRenderer
+            <PagePreview
+              slug={preview.slug}
+              title={preview.title}
+              sections={preview.sections.map((section, index) => ({
+                uid: `preview-${index}`,
+                type: section.type,
+                isVisible: true,
+                config: section.config,
+                design: section.design,
+              }))}
               moduleData={moduleData}
-              page={{
-                slug: preview.slug,
-                title: preview.title,
-                seoTitle: preview.seoTitle,
-                metaDescription: preview.metaDescription,
-                sections: preview.sections,
-              } as CmsPage}
+              device={device}
+              heightBudget={320}
             />
           </div>
         )}
