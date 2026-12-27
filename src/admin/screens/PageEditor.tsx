@@ -688,8 +688,10 @@ export default function PageEditor() {
           </DndContext>
         </div>
 
-        {/* Canvas — true device-viewport iframe preview (PagePreview) */}
-        <div className="sticky top-[4.25rem] min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
+        {/* Canvas — true device-viewport iframe preview (PagePreview),
+            presented like the original canvas: beige panel filling the
+            screen height below the toolbar, preview edge-to-edge. */}
+        <div className="sticky top-[4.25rem] h-[calc(100vh-10.25rem)] min-h-[560px] min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
           <PagePreview
             slug={page.slug}
             title={page.title}
@@ -844,20 +846,21 @@ export default function PageEditor() {
                 ))}
               </div>
             </div>
-            <PagePreview
-              slug={preview.slug}
-              title={preview.title}
-              sections={preview.sections.map((section, index) => ({
-                uid: `preview-${index}`,
-                type: section.type,
-                isVisible: true,
-                config: section.config,
-                design: section.design,
-              }))}
-              moduleData={moduleData}
-              device={device}
-              heightBudget={320}
-            />
+            <div className="h-[calc(100dvh-13rem)] min-h-[480px] rounded-sm border border-border bg-secondary/30 p-3">
+              <PagePreview
+                slug={preview.slug}
+                title={preview.title}
+                sections={preview.sections.map((section, index) => ({
+                  uid: `preview-${index}`,
+                  type: section.type,
+                  isVisible: true,
+                  config: section.config,
+                  design: section.design,
+                }))}
+                moduleData={moduleData}
+                device={device}
+              />
+            </div>
           </div>
         )}
       </Modal>

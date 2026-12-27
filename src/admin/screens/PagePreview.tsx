@@ -8,10 +8,16 @@
  * key off the real viewport, which in the editor is Meena's wide
  * desktop window. Rendering the real public page (Nav, page wrapper,
  * every draft section together through PageRenderer, Footer) into a
- * same-origin iframe sized to the true device viewport
- * (1440x900 / 768x1024 / 390x844) and scaling that frame down to fit
- * the editor column makes the preview match the public page at that
+ * same-origin iframe whose width is the true device width
+ * (1440 / 768 / 390) makes the preview match the public page at that
  * device, while the frame scrolls internally like a real browser.
+ * Presentation matches the original editor canvas (Meena, 2026-12-27:
+ * "like the previous but the preview like now"): no caption or device
+ * chrome — the frame fills the centre panel's height edge-to-edge
+ * (desktop also fills its width), so the iframe's internal height is
+ * derived from the panel aspect (panelHeight / scale) rather than a
+ * fixed 900/1024/844 box scaled down with empty space below. vh units
+ * therefore match the visible frame, like a taller real viewport.
  *
  * The iframe gets its own React root (MemoryRouter at the page's
  * public path, so Nav active/hero states are correct) and cloned
@@ -69,8 +75,6 @@ export interface PagePreviewProps {
   scrollRequest?: { uid: string; nonce: number } | null;
   /** Forward keydowns from inside the frame (editor undo/redo). */
   onPreviewKeyDown?: (event: KeyboardEvent) => void;
-  /** Vertical chrome (toolbar/modal header) to reserve when scaling. */
-  heightBudget?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -322,14 +326,12 @@ export default function PagePreview(props: PagePreviewProps) {
     selectable = false,
     selectedUid,
     scrollRequest,
-    heightBudget = 210,
   } = props;
   const viewport = DEVICE_VIEWPORTS[device];
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rootRef = useRef<Root | null>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
-  const [windowHeight, setWindowHeight] = useState(() => window.innerHeight);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [ready, setReady] = useState(false);
 
   const callbacksRef = useRef(props);
@@ -341,31 +343,45 @@ export default function PagePreview(props: PagePreviewProps) {
       `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
       `<base href="${window.location.origin}/">` +
       `<meta name="viewport" content="width=device-width, initial-scale=1">` +
-      `<style>html,body{margin:0;padding:0}body{min-height:100vh}#preview-root{min-height:100vh}</style>` +
+      // Thin, quiet scrollbar: scrollable like a real browser, but it
+      // does not fight the seamless editor canvas.
+      `<style>html,body{margin:0;padding:0}body{min-height:100vh}#preview-root{min-height:100vh}` +
+      `html{scrollbar-width:thin;scrollbar-color:rgba(122,110,88,.45) transparent}` +
+      `::-webkit-scrollbar{width:8px;height:8px}` +
+      `::-webkit-scrollbar-track{background:transparent}` +
+      `::-webkit-scrollbar-thumb{background:rgba(122,110,88,.45);border-radius:4px}</style>` +
       `</head><body><div id="preview-root"></div></body></html>`,
     [],
   );
 
-  // Measure the available column + window height for scaling.
+  // Measure the panel the preview must fill (the editor canvas panel
+  // or the draft-preview modal body — both give this component a
+  // definite height).
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const observer = new ResizeObserver(() => setContainerWidth(container.clientWidth));
+    const measure = () =>
+      setContainerSize({ width: container.clientWidth, height: container.clientHeight });
+    const observer = new ResizeObserver(measure);
     observer.observe(container);
-    setContainerWidth(container.clientWidth);
-    const onResize = () => setWindowHeight(window.innerHeight);
-    window.addEventListener("resize", onResize);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", onResize);
-    };
+    measure();
+    return () => observer.disconnect();
   }, []);
 
-  const availableHeight = Math.max(420, windowHeight - heightBudget);
+  // Fill-height sizing, previous-canvas presentation: desktop scales
+  // to the panel's full inner width; tablet/mobile are centred at
+  // their true width, never upscaled. In every case the iframe's
+  // internal height is panelHeight / scale, so the scaled frame
+  // exactly fills the panel height — no caption, no empty space
+  // below, and vh matches the visible frame.
   const scale =
-    containerWidth > 0
-      ? Math.min(1, containerWidth / viewport.width, availableHeight / viewport.height)
+    containerSize.width > 0
+      ? device === "desktop"
+        ? containerSize.width / viewport.width
+        : Math.min(1, containerSize.width / viewport.width)
       : 0.5;
+  const frameHeight =
+    containerSize.height > 0 ? Math.round(containerSize.height / scale) : viewport.height;
 
   const handleLoad = useCallback(() => {
     const iframe = iframeRef.current;
@@ -447,16 +463,19 @@ export default function PagePreview(props: PagePreviewProps) {
   }, [ready, scrollRequest]);
 
   return (
-    <div ref={containerRef} className="w-full">
-      <div className="mb-2 flex items-center justify-between font-mono text-[0.62rem] tracking-[0.14em] uppercase text-muted-foreground">
-        <span>
-          {viewport.label} preview · {viewport.width}×{viewport.height}
-        </span>
-        <span>{Math.round(scale * 100)}% scale · scroll inside</span>
-      </div>
+    <div ref={containerRef} className="h-full w-full">
       <div
-        className="relative mx-auto overflow-hidden bg-background shadow-sm ring-1 ring-border"
-        style={{ width: viewport.width * scale, height: viewport.height * scale }}
+        className={cx(
+          "relative mx-auto overflow-hidden bg-background",
+          // Only the centred phone column gets a whisper of shadow so
+          // it reads as a page on the beige panel; desktop/tablet sit
+          // flush like the original canvas.
+          device === "mobile" && "shadow-[0_2px_18px_rgba(28,26,22,0.18)]",
+        )}
+        style={{
+          width: viewport.width * scale,
+          height: containerSize.height > 0 ? containerSize.height : frameHeight * scale,
+        }}
       >
         <iframe
           ref={iframeRef}
@@ -464,11 +483,11 @@ export default function PagePreview(props: PagePreviewProps) {
           srcDoc={srcDoc}
           onLoad={handleLoad}
           width={viewport.width}
-          height={viewport.height}
+          height={frameHeight}
           className="block border-0 bg-background"
           style={{
             width: viewport.width,
-            height: viewport.height,
+            height: frameHeight,
             transform: `scale(${scale})`,
             transformOrigin: "top left",
           }}
