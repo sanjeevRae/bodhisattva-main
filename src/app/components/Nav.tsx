@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { Link, useLocation } from "react-router";
 import { Menu, X, ShoppingBag, Moon, Sun, ChevronRight } from "lucide-react";
 import { pageFromPath, pagePaths, useGo, type Page } from "./shared";
@@ -29,7 +29,6 @@ export default function Nav({ dark, onToggleDark }: {
 }) {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
-  const headerRef = useRef<HTMLElement | null>(null);
   const [items, setItems] = useState<NavItem[]>(DEFAULT_ITEMS);
   const [siteName, setSiteName] = useState("Bodhisattva");
   const [siteTagline, setSiteTagline] = useState("Museum & Art Gallery");
@@ -52,14 +51,9 @@ export default function Nav({ dark, onToggleDark }: {
   const firstName = user?.name.trim().split(/\s+/)[0] ?? "";
 
   useEffect(() => {
-    // The admin preview renders this Nav inside an iframe: listen to
-    // that document's window, not the editor window, so the hero ->
-    // solid transition follows the preview's own scroll position.
-    const view = headerRef.current?.ownerDocument.defaultView ?? window;
-    const fn = () => setScrolled(view.scrollY > 60);
-    fn();
-    view.addEventListener("scroll", fn, { passive: true });
-    return () => view.removeEventListener("scroll", fn);
+    const fn = () => setScrolled(window.scrollY > 60);
+    window.addEventListener("scroll", fn, { passive: true });
+    return () => window.removeEventListener("scroll", fn);
   }, []);
 
   useEffect(() => {
@@ -95,7 +89,7 @@ export default function Nav({ dark, onToggleDark }: {
   const hero = current === "home" && !scrolled && !open;
 
   return (
-    <header ref={headerRef} className={`fixed top-0 inset-x-0 z-50 transition-all duration-500 ${hero ? "bg-gradient-to-b from-[#0F0D0A]/70 via-[#0F0D0A]/40 to-transparent" : "bg-background/95 backdrop-blur-md border-b border-border"}`}>
+    <header className={`fixed top-0 inset-x-0 z-50 transition-all duration-500 ${hero ? "bg-gradient-to-b from-[#0F0D0A]/70 via-[#0F0D0A]/40 to-transparent" : "bg-background/95 backdrop-blur-md border-b border-border"}`}>
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10 h-16 flex items-center justify-between gap-8">
 
         <button onClick={() => go("home")} className="shrink-0 focus:outline-none">

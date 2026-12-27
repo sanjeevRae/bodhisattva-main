@@ -1695,13 +1695,6 @@ export interface PageRendererProps {
    */
   renderSection?: (section: CmsSection, index: number) => ReactNode | undefined;
   /**
-   * Optional editor-only wrapper around each rendered composition unit.
-   * Adjacent contact_information + contact_form sections are one unit,
-   * so `indices` contains both section indexes for that band. Public
-   * pages omit this and their DOM is unchanged.
-   */
-  wrapSection?: (node: ReactNode, indices: number[]) => ReactNode;
-  /**
    * Phase 5 museum module records (collections, exhibitions, news,
    * foundation) consumed by the module-reference sections. Pages fetch
    * the slices they need via the hooks in lib/api and pass them down;
@@ -1710,27 +1703,28 @@ export interface PageRendererProps {
   moduleData?: ModuleData;
 }
 
-export default function PageRenderer({ page, renderSection, wrapSection, moduleData }: PageRendererProps) {
+export default function PageRenderer({ page, renderSection, moduleData }: PageRendererProps) {
   const out: ReactNode[] = [];
   const sections = page.sections;
-  const push = (node: ReactNode, indices: number[]) => {
-    out.push(<Fragment key={indices[0]}>{wrapSection ? wrapSection(node, indices) : node}</Fragment>);
-  };
   for (let i = 0; i < sections.length; i++) {
     const section = sections[i];
     const override = renderSection?.(section, i);
     if (override !== undefined) {
-      push(override, [i]);
+      out.push(<Fragment key={i}>{override}</Fragment>);
       continue;
     }
     // About A5 composition: contact_information immediately followed by
     // contact_form renders as ONE dark band, as in the current page.
     if (section.type === "contact_information" && sections[i + 1]?.type === "contact_form") {
-      push(<ContactBand info={section} form={sections[i + 1]} />, [i, i + 1]);
+      out.push(
+        <Fragment key={i}>
+          <ContactBand info={section} form={sections[i + 1]} />
+        </Fragment>,
+      );
       i++;
       continue;
     }
-    push(renderDefaultSection(section, page.slug, moduleData), [i]);
+    out.push(<Fragment key={i}>{renderDefaultSection(section, page.slug, moduleData)}</Fragment>);
   }
   return <>{out}</>;
 }
