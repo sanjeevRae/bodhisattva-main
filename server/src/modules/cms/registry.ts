@@ -75,7 +75,16 @@ const labelValueSchema = z.object({
 
 /** The mapping §1.2 design vocabulary — the only design object any section
  * may carry. All fields optional; the object itself is optional. */
+const offset = z.object({
+  x: z.number().finite().min(-100).max(100),
+  y: z.number().finite().min(-2000).max(2000),
+}).strict();
+
 export const designSchema = z.object({
+  positions: z.record(
+    z.string().regex(/^(?:heading|headingLine1|headingAccent|eyebrow|subtext|caption|sectionLabel|image|images\.\d{1,3}|(?:primaryCta|secondaryCta|cta|viewAllLink)\.label)$/),
+    z.object({ desktop: offset.optional(), tablet: offset.optional(), mobile: offset.optional() }).strict(),
+  ).refine((items) => Object.keys(items).length <= 100).optional(),
   background: z.enum(["default", "secondary", "dark"]).optional(),
   spacing: z.enum(["standard", "large", "compact"]).optional(),
   container: z.enum(["wide", "narrow"]).optional(),
@@ -169,6 +178,27 @@ const testimonialsConfig = z.object({
     .optional(),
   selection: z.string().min(1).max(200).optional(),
 });
+
+const colour = z.string().regex(/^#[a-f0-9]{6}$/i);
+const frame = z.object({
+  x: z.number().min(0).max(100), y: z.number().min(0).max(100),
+  w: z.number().min(2).max(100), h: z.number().min(2).max(100),
+  angle: z.number().min(-180).max(180),
+}).strict().refine((v) => v.x + v.w <= 100.001 && v.y + v.h <= 100.001);
+const boardConfig = z.object({
+  background: colour,
+  height: z.number().int().min(25).max(180),
+  layers: z.array(z.object({
+    id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+    kind: z.enum(["text", "image", "rectangle", "ellipse", "button"]),
+    text: z.string().max(3000), color: colour, fill: colour,
+    size: z.number().min(8).max(240), bold: z.boolean(),
+    align: z.enum(["left", "center", "right"]),
+    href: z.string().max(2000).regex(/^(?:$|\/(?![\/\\])[^\s\\]*|https:\/\/[^\s\\]+)$/),
+    image: imageSchema.extend({ url: z.string().max(2000).regex(/^(?:\/(?![\/\\])[^\s\\]+|https:\/\/[^\s\\]+)$/) }).optional(),
+    desktop: frame, tablet: frame.optional(), mobile: frame.optional(),
+  }).strict()).max(60).refine((list) => new Set(list.map((v) => v.id)).size === list.length),
+}).strict();
 
 const spacerConfig = z.object({});
 
@@ -458,6 +488,7 @@ export const SECTION_SCHEMAS = {
   news_listing: moduleSectionConfig,
   foundation_programs: moduleSectionConfig,
   testimonials: testimonialsConfig,
+  canvas: boardConfig,
   spacer: spacerConfig,
   divider: dividerConfig,
   image: imageConfig,

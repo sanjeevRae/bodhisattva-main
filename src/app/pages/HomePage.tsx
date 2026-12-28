@@ -2,14 +2,14 @@ import { useCollections, useExhibitions, useNews, useFoundation, useFeaturedProd
 import PageRenderer, { PageStatus } from "../components/PageRenderer";
 
 /**
- * Home — content from the CMS (GET /api/pages/home) via PageRenderer.
+ * Home and custom CMS pages share the standard section renderer.
  * The module sections (featured collections, current exhibitions,
  * curator testimonial, latest news) consume the Phase 5 museum module
  * records, fetched here and passed down as `moduleData`; Phase 6 adds
  * the store's featured products for featured_products sections.
  */
-export default function HomePage() {
-  const { data: page, error } = usePage("home");
+export default function HomePage({ slug = "home" }: { slug?: string }) {
+  const { data: page, error } = usePage(slug);
   const collections = useCollections();
   const exhibitions = useExhibitions();
   const news = useNews();

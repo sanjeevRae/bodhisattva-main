@@ -76,7 +76,7 @@ export default function PagesList() {
       {pages === null ? (
         <Spinner label="Loading pages…" />
       ) : (
-        <div className="overflow-hidden rounded-sm border border-border">
+        <div className="overflow-x-auto rounded-sm border border-border">
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-card text-left">
@@ -112,7 +112,7 @@ export default function PagesList() {
                         to={`/admin/pages/${page.id}/edit`}
                         className="inline-flex items-center gap-1 rounded-sm px-2 py-1.5 text-xs font-medium hover:bg-secondary"
                       >
-                        <Pencil size={13} /> Edit
+                        <Pencil size={13} /> {hasPermission("cms.pages.update") ? "Edit" : "Preview"}
                       </Link>
                       {!page.isSystem && hasPermission("cms.pages.delete") && (
                         <button

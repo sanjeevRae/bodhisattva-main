@@ -26,9 +26,9 @@ export function useGo() {
 export const uimg = (id: string, w = 1200, h = 800) =>
   `https://images.unsplash.com/${id}?w=${w}&h=${h}&fit=crop&auto=format&q=80`;
 
-export function SectionLabel({ children, light = false }: { children: React.ReactNode; light?: boolean }) {
+export function SectionLabel({ children, light = false, element }: { element?: React.HTMLAttributes<HTMLDivElement>; children: React.ReactNode; light?: boolean }) {
   return (
-    <div className="flex items-center gap-3 mb-4">
+    <div {...element} className="flex items-center gap-3 mb-4">
       <span className={`block w-8 h-px ${light ? "bg-amber-400" : "bg-accent"}`} />
       <span className={`font-mono text-[0.68rem] tracking-[0.22em] uppercase ${light ? "text-amber-400" : "text-accent"}`}>
         {children}

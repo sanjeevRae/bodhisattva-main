@@ -1,18 +1,18 @@
 /**
- * Dashboard — a stub with live counts from the admin APIs and quick
+ * Dashboard — live counts from the admin APIs and quick
  * links. Each card fails independently (shows "—") so one broken module
  * never blanks the landing screen.
  */
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { FileText, Images, Menu as MenuIcon, ScrollText, Settings as SettingsIcon, Ticket, Users as UsersIcon } from "lucide-react";
+import { Pencil, FileText, Images, Menu as MenuIcon, ScrollText, Settings as SettingsIcon, Ticket, Users as UsersIcon } from "lucide-react";
 import { mediaApi, menusApi, pagesApi, policiesApi, settingsApi, usersApi, visitsApi } from "../api";
 import { useAuth } from "../AdminApp";
-import type { VisitStats } from "../types";
-import { Spinner } from "../ui";
+import type { PageAdmin, VisitStats } from "../types";
 
 interface Counts {
   pages?: number;
+  shortcuts?: PageAdmin[];
   media?: number;
   menus?: number;
   settings?: number;
@@ -24,15 +24,16 @@ interface Counts {
 
 export default function Dashboard() {
   const { user, hasPermission } = useAuth();
-  const [counts, setCounts] = useState<Counts | null>(null);
+  const [counts, setCounts] = useState<Counts>({});
 
   useEffect(() => {
     let alive = true;
+    setCounts({});
     const collect = (patch: Partial<Counts>) => {
-      if (alive) setCounts((prev) => ({ ...(prev ?? {}), ...patch }));
+      if (alive) setCounts((prev) => ({ ...prev, ...patch }));
     };
     if (hasPermission("cms.pages.read")) {
-      pagesApi.list().then((d) => collect({ pages: d.items.length })).catch(() => undefined);
+      pagesApi.list().then((d) => collect({ pages: d.items.length, shortcuts: d.items })).catch(() => undefined);
     }
     if (hasPermission("media.read")) {
       mediaApi.list({ page: 1, pageSize: 1 }).then((d) => collect({ media: d.meta.total })).catch(() => undefined);
@@ -59,43 +60,43 @@ export default function Dashboard() {
     return () => {
       alive = false;
     };
-    // hasPermission identity changes with permissions load — intentional.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [hasPermission]);
 
   const cards = [
-    { to: "/admin/pages", label: "Pages", icon: <FileText size={22} />, value: counts?.pages, hint: "Edit site pages in the visual builder" },
-    { to: "/admin/media", label: "Media assets", icon: <Images size={22} />, value: counts?.media, hint: "Upload and organise images" },
-    { to: "/admin/menus", label: "Menus", icon: <MenuIcon size={22} />, value: counts?.menus, hint: "Header and footer navigation" },
-    { to: "/admin/settings", label: "Settings", icon: <SettingsIcon size={22} />, value: counts?.settings, hint: "Site-wide values and contact details" },
+    { permission: "cms.pages.read", to: "/admin/pages", label: "Pages", icon: <FileText size={22} />, value: counts.pages, hint: "Edit site pages in the visual builder" },
+    { permission: "media.read", to: "/admin/media", label: "Media assets", icon: <Images size={22} />, value: counts.media, hint: "Upload and organise images" },
+    { permission: "cms.menus.manage", to: "/admin/menus", label: "Menus", icon: <MenuIcon size={22} />, value: counts.menus, hint: "Header and footer navigation" },
+    { permission: "settings.manage", to: "/admin/settings", label: "Settings", icon: <SettingsIcon size={22} />, value: counts.settings, hint: "Site-wide values and contact details" },
     {
-      to: "/admin/users",
+      permission: "roles.read", to: "/admin/users",
       label: "Users",
       icon: <UsersIcon size={22} />,
-      value: counts?.users,
-      hint: counts?.pendingInvitations ? `${counts.pendingInvitations} invitation(s) pending` : "Accounts, roles and invitations",
+      value: counts.users,
+      hint: counts.pendingInvitations ? `${counts.pendingInvitations} invitation(s) pending` : "Accounts, roles and invitations",
     },
     {
-      to: "/admin/policies",
+      permission: "policy.manage", to: "/admin/policies",
       label: "Policy Pages",
       icon: <ScrollText size={22} />,
-      value: counts?.policies,
+      value: counts.policies,
       hint: "Privacy policy, terms of use and accessibility",
     },
-    ...(hasPermission("visits.read")
-      ? [
-          {
-            to: "/admin/visits",
-            label: "Ticketing",
-            icon: <Ticket size={22} />,
-            value: counts?.ticketing?.allTime.people,
-            hint: counts?.ticketing
-              ? `${counts.ticketing.allTime.bookings} bookings in total · ${counts.ticketing.expectedToday.people} expected today`
-              : "Plan Visit bookings and tokens",
-          },
-        ]
-      : []),
-  ];
+    {
+      permission: "visits.read",
+      to: "/admin/visits",
+      label: "Ticketing",
+      icon: <Ticket size={22} />,
+      value: counts.ticketing?.allTime.people,
+      hint: counts.ticketing
+        ? `${counts.ticketing.allTime.bookings} bookings in total · ${counts.ticketing.expectedToday.people} expected today`
+        : "Plan Visit bookings and tokens",
+    },
+  ].filter((card) => hasPermission(card.permission));
+  const shortcuts = [...(counts.shortcuts ?? [])].sort((a, b) =>
+    Number(b.slug === "home") - Number(a.slug === "home") ||
+    Number(b.hasUnpublishedChanges) - Number(a.hasUnpublishedChanges) ||
+    b.updatedAt.localeCompare(a.updatedAt)
+  ).slice(0, 4);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -105,8 +106,26 @@ export default function Dashboard() {
           Welcome{user ? `, ${user.name}` : ""}. Everything published on the site is managed from here.
         </p>
       </div>
-      {counts === null ? (
-        <Spinner />
+      {hasPermission("cms.pages.update") && shortcuts.length > 0 && (
+        <section className="rounded-xl border border-border bg-secondary/50 p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-display text-xl">Edit a page</h2>
+            <Link to="/admin/pages" className="text-sm underline underline-offset-4">All pages</Link>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {shortcuts.map((page) => (
+              <Link key={page.id} to={`/admin/pages/${page.id}/edit`}
+                className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 hover:border-accent">
+                <Pencil size={16} className="shrink-0 text-accent" />
+                <span className="truncate font-medium">{page.title}</span>
+                {page.hasUnpublishedChanges && <span className="ml-auto text-xs text-muted-foreground">Draft</span>}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+      {cards.length === 0 ? (
+        <p>Use the navigation menu to open your available tools.</p>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {cards.map((card) => (

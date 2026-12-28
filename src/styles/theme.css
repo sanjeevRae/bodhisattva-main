@@ -530,3 +530,41 @@
   background-color: #efe9da;
   color: #1c1917;
 }
+
+/* Independent of motion transforms and image cropping. Edits are device specific. */
+[data-positioned="true"] { translate: var(--move-desktop, none); }
+@media (width < 1024px) {
+  [data-positioned="true"] { translate: var(--move-tablet, none); }
+}
+@media (width < 768px) {
+  [data-positioned="true"] { translate: var(--move-mobile, none); }
+}
+
+.museum-layer { position: absolute; display: flex; align-items: center; }
+@media (width >= 1024px) {
+  .museum-layer {
+    left: var(--desktop-x);
+    top: var(--desktop-y);
+    width: var(--desktop-w);
+    height: var(--desktop-h);
+    rotate: var(--desktop-angle);
+  }
+}
+@media (768px <= width < 1024px) {
+  .museum-layer {
+    left: var(--tablet-x);
+    top: var(--tablet-y);
+    width: var(--tablet-w);
+    height: var(--tablet-h);
+    rotate: var(--tablet-angle);
+  }
+}
+@media (width < 768px) {
+  .museum-layer {
+    left: var(--mobile-x);
+    top: var(--mobile-y);
+    width: var(--mobile-w);
+    height: var(--mobile-h);
+    rotate: var(--mobile-angle);
+  }
+}

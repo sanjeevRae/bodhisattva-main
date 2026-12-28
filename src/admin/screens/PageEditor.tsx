@@ -1,3 +1,5 @@
+import BoardPanel, { createLayer } from "./BoardPanel";
+import type { Board, Layer } from "../../app/components/FreeCanvas";
 /**
  * PageEditor — the three-panel visual builder (Roadmap Phase 4).
  *
@@ -56,7 +58,8 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import PageRenderer from "../../app/components/PageRenderer";
+import MediaPicker from "../MediaPicker";
+import type { CanvasActions } from "./CanvasTools";
 import PagePreview, { type PreviewDevice } from "./PagePreview";
 import {
   getCollections,
@@ -64,14 +67,14 @@ import {
   getFeaturedProducts,
   getFoundation,
   getNewsPayload,
-  type CmsPage,
   type ModuleData,
 } from "../../app/lib/api";
-import { ApiError, pagePath, pagesApi } from "../api";
+import { ApiError, pagePath, pagesApi, mediaApi } from "../api";
 import { DESIGN_FIELDS, SECTION_SPECS, SECTION_TYPES, sectionSummary } from "../field-specs";
-import { FieldRenderer, moveIndex, removeIndex } from "../fields";
+import { useAuth } from "../AdminApp";
+import { FieldRenderer, getPath, setPath, moveIndex, removeIndex } from "../fields";
 import { confirmNavigation, setNavigationGuard } from "../guard";
-import type { Draft, PageAdmin, PublicPage, Revision } from "../types";
+import type { Draft, PageAdmin, Revision, MediaAsset } from "../types";
 import {
   Badge,
   Btn,
@@ -130,6 +133,11 @@ type SaveState = "saved" | "unsaved" | "saving" | "conflict" | "error";
 type Device = PreviewDevice;
 
 export default function PageEditor() {
+  const { hasPermission } = useAuth();
+  const canEdit = hasPermission("cms.pages.update");
+  const [showFields, setShowFields] = useState(true);
+  const [showSections, setShowSections] = useState(false);
+  const inspector = useRef<HTMLDivElement>(null);
   const params = useParams();
   const pageId = Number(params.id);
 
@@ -186,15 +194,19 @@ export default function PageEditor() {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
 
-  const [device, setDevice] = useState<Device>("desktop");
+  const [device, setDevice] = useState<Device>(() => window.innerWidth < 768 ? "mobile" : "desktop");
+  const [search, setSearch] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
-  const [preview, setPreview] = useState<PublicPage | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [layerId, setLayerId] = useState<string | null>(null);
+  const [picker, setPicker] = useState<{ uid: string; path: string; url?: string; layerId?: string } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [imageError, setImageError] = useState<unknown>(null);
 
   const undoStack = useRef<string[]>([]);
   const redoStack = useRef<string[]>([]);
@@ -223,6 +235,7 @@ export default function PageEditor() {
       ]);
       const local = toLocal(draftData);
       setPage(pageData);
+      setSavedAt(null);
       setAllPages(pagesData.items);
       setSections(local);
       revisionRef.current = draftData.revisionId;
@@ -246,25 +259,24 @@ export default function PageEditor() {
     void loadAll();
   }, [loadAll]);
 
-  // Phase 5: the canvas renders module sections (collections,
-  // exhibitions, news, foundation) from the real public module
-  // endpoints, fetched once per editor session (the getters are
-  // promise-cached in lib/api). Phase 6 adds the store's featured
-  // products to the same set. Failure leaves moduleData undefined —
-  // sections then render chrome only, exactly as the public renderer
-  // degrades.
-  const [moduleData, setModuleData] = useState<ModuleData | undefined>(undefined);
+  // Let each module paint independently. A failing feed must not empty unrelated sections.
+  const [moduleData, setModuleData] = useState<ModuleData>({});
+  const [missingFeeds, setMissingFeeds] = useState<string[]>([]);
   useEffect(() => {
     let alive = true;
-    Promise.all([getCollections(), getExhibitions(), getNewsPayload(), getFoundation(), getFeaturedProducts()]).then(
-      ([collections, exhibitions, news, foundation, products]) => {
-        if (alive) setModuleData({ collections, exhibitions, news, foundation, products });
-      },
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
+    function load<K extends keyof ModuleData>(key: K, request: Promise<ModuleData[K]>) {
+      request.then((data) => {
+        if (alive) setModuleData((prev) => ({ ...prev, [key]: data }));
+      }).catch(() => {
+        if (alive) setMissingFeeds((prev) => [...prev, key]);
+      });
+    }
+    load("collections", getCollections());
+    load("exhibitions", getExhibitions());
+    load("news", getNewsPayload());
+    load("foundation", getFoundation());
+    load("products", getFeaturedProducts());
+    return () => { alive = false; };
   }, []);
 
   // ----------------------------------------------------------- editing ---
@@ -273,8 +285,8 @@ export default function PageEditor() {
     // Coalesce rapid-fire edits (typing) into one undo step; structural
     // actions always record their own step.
     if (structural || now - lastHistoryPush.current > 600) {
-      undoStack.current = [...undoStack.current.slice(-99), JSON.stringify(toPayload(sectionsRef.current))];
-      lastHistoryPush.current = now;
+      undoStack.current = [...undoStack.current.slice(-99), JSON.stringify(sectionsRef.current)];
+      lastHistoryPush.current = structural ? 0 : now;
     }
     redoStack.current = [];
     setSections(next);
@@ -282,24 +294,17 @@ export default function PageEditor() {
   }, []);
 
   const restoreFromJson = useCallback((json: string) => {
-    const payload = JSON.parse(json) as ReturnType<typeof toPayload>;
-    setSections((current) =>
-      payload.map((item, index) => ({
-        uid: current[index]?.uid ?? nextUid(),
-        id: current[index]?.id ?? null,
-        type: item.type,
-        isVisible: item.isVisible,
-        config: item.config,
-        design: item.design,
-      })),
-    );
+    const restored = JSON.parse(json) as LocalSection[];
+    lastHistoryPush.current = 0;
+    setSections(restored);
+    setSelectedUid((uid) => restored.some((section) => section.uid === uid) ? uid : restored[0]?.uid ?? null);
   }, []);
 
   const undo = useCallback(() => {
     const previous = undoStack.current[undoStack.current.length - 1];
     if (previous === undefined) return;
     undoStack.current = undoStack.current.slice(0, -1);
-    redoStack.current = [...redoStack.current, JSON.stringify(toPayload(sectionsRef.current))];
+    redoStack.current = [...redoStack.current, JSON.stringify(sectionsRef.current)];
     restoreFromJson(previous);
     setHistoryTick((t) => t + 1);
   }, [restoreFromJson]);
@@ -308,7 +313,7 @@ export default function PageEditor() {
     const next = redoStack.current[redoStack.current.length - 1];
     if (next === undefined) return;
     redoStack.current = redoStack.current.slice(0, -1);
-    undoStack.current = [...undoStack.current, JSON.stringify(toPayload(sectionsRef.current))];
+    undoStack.current = [...undoStack.current, JSON.stringify(sectionsRef.current)];
     restoreFromJson(next);
     setHistoryTick((t) => t + 1);
   }, [restoreFromJson]);
@@ -354,12 +359,13 @@ export default function PageEditor() {
   // previous render", blanking the editor (fixed 2026-11-20).
   const [scrollRequest, setScrollRequest] = useState<{ uid: string; nonce: number } | null>(null);
   const selectAndScroll = useCallback((uid: string) => {
+    if (inspector.current) inspector.current.scrollTop = 0;
     setSelectedUid(uid);
     setScrollRequest({ uid, nonce: Date.now() });
   }, []);
 
   const save = useCallback(async (): Promise<boolean> => {
-    if (savingRef.current) return false;
+    if (!canEdit || savingRef.current) return false;
     savingRef.current = true;
     setSaveState("saving");
     setSaveError(null);
@@ -374,6 +380,8 @@ export default function PageEditor() {
       );
       // The version always advances to what the server acknowledged…
       setSavedVersion(result.version);
+      setPage((current) => current && { ...current, hasUnpublishedChanges: true });
+      setPublishNotice(null);
       revisionRef.current = result.revisionId;
       if (JSON.stringify(toPayload(sectionsRef.current)) === sentJson) {
         // …and when nothing newer was typed during the flight, adopt the
@@ -392,7 +400,7 @@ export default function PageEditor() {
         // server truth is now the payload we sent — record it as the
         // baseline and stay "unsaved"; the autosave cycle persists the
         // newer state next.
-        setBaselineJson(sentJson);
+        setBaselineJson(JSON.stringify(toPayload(toLocal(result))));
         setSaveState("unsaved");
       }
       return true;
@@ -407,21 +415,21 @@ export default function PageEditor() {
     } finally {
       savingRef.current = false;
     }
-  }, [pageId]);
+  }, [pageId, canEdit]);
 
   // Autosave: 2s after changes settle.
   useEffect(() => {
-    if (!dirty || saveState === "conflict") return;
+    if (!dirty || saveState === "conflict" || savingRef.current || publishBusy) return;
     setSaveState((state) => (state === "saving" ? state : "unsaved"));
     const timer = setTimeout(() => {
       void save();
     }, 2000);
     return () => clearTimeout(timer);
-  }, [dirty, payloadJson, save, saveState === "conflict"]);
+  }, [dirty, payloadJson, save, saveState === "conflict", savedVersion, publishBusy]);
 
   // Unsaved-changes guards: tab close + in-app navigation.
   useEffect(() => {
-    if (!dirty) {
+    if (!dirty && !uploading) {
       setNavigationGuard(null);
       return;
     }
@@ -434,7 +442,7 @@ export default function PageEditor() {
       window.removeEventListener("beforeunload", onBeforeUnload);
       setNavigationGuard(null);
     };
-  }, [dirty]);
+  }, [dirty, uploading]);
 
   // ----------------------------------------------------------- actions ---
   const sensors = useSensors(
@@ -451,6 +459,41 @@ export default function PageEditor() {
     commit(moveIndex(sections, from, to - from), true);
   };
 
+  const moveOnCanvas = (uid: string, target: string, after: boolean) => {
+    const from = sections.findIndex((s) => s.uid === uid);
+    const remaining = sections.filter((s) => s.uid !== uid);
+    const index = remaining.findIndex((s) => s.uid === target);
+    if (from < 0 || index < 0) return;
+    const to = index + Number(after);
+    if (from === to) return;
+    remaining.splice(to, 0, sections[from]);
+    commit(remaining, true);
+    selectAndScroll(uid);
+  };
+
+  const editFromCanvas = (uid: string, text?: string) => {
+    setSelectedUid(uid);
+    const section = sections.find((s) => s.uid === uid);
+    if (!section || !canEdit) return;
+    const fields = SECTION_SPECS[section.type]?.fields ?? [];
+    const matches = fields.filter((field) =>
+      text && (field.kind === "text" || field.kind === "textarea") &&
+      getPath(section.config, field.path)?.trim() === text
+    );
+    requestAnimationFrame(() => {
+      const panel = inspector.current;
+      if (!panel) return;
+      panel.scrollTop = 0;
+      if (matches.length !== 1) return;
+      const control = panel.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        `[data-field="${window.CSS.escape(matches[0].path)}"] input, [data-field="${window.CSS.escape(matches[0].path)}"] textarea`
+      );
+      control?.focus({ preventScroll: true });
+      control?.scrollIntoView({ block: "nearest" });
+      control?.select();
+    });
+  };
+
   const addSection = (type: string) => {
     const spec = SECTION_SPECS[type];
     const fresh: LocalSection = {
@@ -465,7 +508,8 @@ export default function PageEditor() {
     const next = [...sections];
     next.splice(index >= 0 ? index + 1 : next.length, 0, fresh);
     commit(next, true);
-    setSelectedUid(fresh.uid);
+    selectAndScroll(fresh.uid);
+    if (type === "canvas") { setShowFields(true); setLayerId(null); }
     setLibraryOpen(false);
   };
 
@@ -483,26 +527,105 @@ export default function PageEditor() {
     const next = [...sections];
     next.splice(index + 1, 0, copy);
     commit(next, true);
-    setSelectedUid(copy.uid);
+    selectAndScroll(copy.uid);
   };
 
-  const openPreview = async () => {
-    setPreviewBusy(true);
-    setSaveError(null);
-    try {
-      if (dirty) {
-        const ok = await save();
-        if (!ok) return;
+  const replaceImage = (target: NonNullable<typeof picker>, asset: MediaAsset) => {
+    const section = sectionsRef.current.find((s) => s.uid === target.uid);
+    if (section?.type === "canvas" && target.path === "new") {
+      if (section.config.layers.length >= 60) {
+        setImageError(new Error("This canvas already has 60 layers. Remove one before adding another."));
+        return;
       }
-      const { token } = await pagesApi.createPreviewToken(pageId);
-      const data = await pagesApi.fetchPreview(page?.slug ?? "", token);
-      setPreview(data);
-    } catch (err) {
-      setSaveError(err);
-      setSaveState("error");
-    } finally {
-      setPreviewBusy(false);
+      const layer = createLayer("image", section.config.layers.length);
+      layer.image = { url: asset.urls.master, alt: asset.altText ?? "" };
+      updateSection(section.uid, { config: { ...section.config, layers: [...section.config.layers, layer] } }, true);
+      setLayerId(layer.id);
+      return;
     }
+    const old = getPath(section?.config, target.path);
+    if (!section || !old || old.url !== target.url || (target.layerId && getPath(section.config, target.path.replace(/image$/, "id")) !== target.layerId)) {
+      setImageError(new Error("The image changed while uploading. Select it again from the media library."));
+      return;
+    }
+    const image = { url: asset.urls.master, alt: asset.altText ?? old.alt ?? "" };
+    updateSection(target.uid, { config: setPath(section.config, target.path, image) }, true);
+  };
+
+  const actions: CanvasActions = {
+    board(uid) {
+      return {
+        device,
+        selected: selectedUid === uid ? layerId : null,
+        select(id) {
+          setSelectedUid(uid);
+          setLayerId(id);
+
+        },
+        patch(id, changes, structural) {
+          const section = sectionsRef.current.find((s) => s.uid === uid);
+          if (!section) return;
+          const layers = section.config.layers.map((layer: Layer) => layer.id === id ? { ...layer, ...changes } : layer);
+          updateSection(uid, { config: { ...section.config, layers } }, structural);
+        },
+        image(id, file) {
+          if (id === null) {
+            setSelectedUid(uid);
+            actions.image(uid, "new", file);
+            return;
+          }
+          const section = sectionsRef.current.find((s) => s.uid === uid);
+          const index = section?.config.layers.findIndex((layer: Layer) => layer.id === id);
+          if (index >= 0) actions.image(uid, `layers.${index}.image`, file);
+        },
+      };
+    },
+    text(uid, path, value) {
+      const section = sectionsRef.current.find((s) => s.uid === uid);
+      if (!section || typeof getPath(section.config, path) !== "string") return;
+      updateSection(uid, { config: setPath(section.config, path, value) });
+    },
+    move(uid, path, position) {
+      const section = sectionsRef.current.find((s) => s.uid === uid);
+      if (!section) return;
+      const design = { ...section.design };
+      const positions = { ...design.positions };
+      const item = { ...positions[path] };
+      if (position) item[device] = position;
+      else delete item[device];
+      if (Object.keys(item).length) positions[path] = item;
+      else delete positions[path];
+      if (Object.keys(positions).length) design.positions = positions;
+      else delete design.positions;
+      updateSection(uid, { design: Object.keys(design).length ? design : null }, true);
+    },
+    async image(uid, path, file) {
+      if (uploading) return;
+      setImageError(null);
+      const section = sectionsRef.current.find((s) => s.uid === uid);
+      const target = { uid, path, url: getPath(section?.config, path)?.url,
+        layerId: section?.type === "canvas" ? getPath(section.config, path.replace(/image$/, "id")) : undefined };
+      if (!file) {
+        if (!hasPermission("media.read")) {
+          setImageError(new Error("You need media library access to select a replacement."));
+          return;
+        }
+        setPicker(target);
+        return;
+      }
+      if (!hasPermission("media.create") || !file.type.startsWith("image/")) {
+        setImageError(new Error("Choose an image file with an account that can upload media."));
+        return;
+      }
+      setUploading(true);
+      try {
+        replaceImage(target, await mediaApi.upload(file));
+      } catch (err) {
+        setImageError(err);
+      } finally {
+        setUploading(false);
+      }
+    },
   };
 
   const confirmPublish = async () => {
@@ -517,6 +640,7 @@ export default function PageEditor() {
       }
       const updated = await pagesApi.publish(pageId);
       setPage(updated);
+      await loadAll();
       setPublishNotice(`Published at ${new Date().toLocaleTimeString()}.`);
       setPublishOpen(false);
     } catch (err) {
@@ -541,6 +665,10 @@ export default function PageEditor() {
 
   const selected = sections.find((s) => s.uid === selectedUid) ?? null;
   const selectedSpec = selected ? SECTION_SPECS[selected.type] : null;
+  const library = SECTION_TYPES.filter((type) => {
+    const { name, description } = SECTION_SPECS[type];
+    return (name + " " + description).toLowerCase().includes(search.trim().toLowerCase());
+  });
   const canUndo = undoStack.current.length > 0;
   const canRedo = redoStack.current.length > 0;
   void historyTick;
@@ -556,7 +684,7 @@ export default function PageEditor() {
             ? "Unsaved changes"
             : savedAt
               ? `Saved ${savedAt}`
-              : "Saved";
+              : canEdit ? "Autosave on" : "Read only";
 
   return (
     <div className="space-y-3">
@@ -566,7 +694,7 @@ export default function PageEditor() {
           to="/admin/pages"
           className="inline-flex items-center gap-1 rounded-sm px-2 py-1.5 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground"
           onClick={(e) => {
-            if (dirty && !window.confirm("You have unsaved changes. Leave without saving?")) e.preventDefault();
+            if ((dirty || uploading) && !window.confirm("You have unsaved changes. Leave without saving?")) e.preventDefault();
           }}
         >
           <ArrowLeft size={15} /> Pages
@@ -581,9 +709,9 @@ export default function PageEditor() {
         <span role="status" className={cx("text-xs", saveState === "conflict" || saveState === "error" ? "font-medium text-destructive" : "text-muted-foreground")}>
           {saveStatusText}
         </span>
-        <Btn size="sm" onClick={() => void save()} disabled={!dirty || saveState === "saving" || saveState === "conflict"}>
+        {canEdit && <Btn size="sm" onClick={() => void save()} disabled={!dirty || saveState === "saving" || saveState === "conflict"}>
           Save draft
-        </Btn>
+        </Btn>}
         <div className="flex rounded-sm border border-border">
           <button type="button" className="p-1.5 hover:bg-secondary disabled:opacity-30" onClick={undo} disabled={!canUndo} aria-label="Undo">
             <Undo2 size={15} />
@@ -606,26 +734,29 @@ export default function PageEditor() {
               aria-label={label}
               aria-pressed={device === value}
               className={cx("p-1.5", device === value ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
-              onClick={() => setDevice(value)}
+              onClick={() => setDevice(value)} title={label}
             >
               <Icon size={15} />
             </button>
           ))}
         </div>
-        <Btn size="sm" onClick={() => setMetaOpen((v) => !v)} aria-expanded={metaOpen}>
+        {canEdit && <Btn size="sm" onClick={() => setMetaOpen((v) => !v)} aria-expanded={metaOpen}>
           Page settings
-        </Btn>
-        <Btn size="sm" onClick={() => void openPreview()} disabled={previewBusy}>
-          {previewBusy ? "Preparing…" : "Preview draft"}
+        </Btn>}
+        <Btn size="sm" onClick={() => setPreview(true)}>
+          Preview draft
         </Btn>
         <Btn size="sm" onClick={() => setRevisionsOpen(true)}>
           <History size={14} /> Revisions
         </Btn>
-        <Btn size="sm" variant="accent" onClick={() => setPublishOpen(true)}>
+        {hasPermission("cms.pages.publish") && <Btn size="sm" variant="accent" disabled={uploading || saveState === "conflict" || saveState === "saving"} onClick={() => setPublishOpen(true)}>
           <Send size={14} /> Publish
-        </Btn>
+        </Btn>}
       </div>
 
+      {missingFeeds.length > 0 && <Notice tone="warn">Preview data unavailable for {missingFeeds.join(", ")}. Other content is still editable.</Notice>}
+      <ErrorBox error={imageError} />
+      {uploading && <Notice>Uploading image…</Notice>}
       {publishNotice && <Notice>{publishNotice}</Notice>}
       <ErrorBox error={saveState === "error" ? saveError : null} />
 
@@ -651,16 +782,24 @@ export default function PageEditor() {
         />
       )}
 
-      {/* Three panels */}
-      <div className="flex items-start gap-3">
+      {canEdit && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+          <Btn size="sm" onClick={() => setShowSections(!showSections)} aria-expanded={showSections}>
+            {showSections ? "Hide sections" : "Sections"} ({sections.length})
+          </Btn>
+          <Btn size="sm" aria-expanded={showFields} onClick={() => setShowFields(!showFields)}>
+            {showFields ? "Hide fields" : "Show fields"}
+          </Btn>
+          <Btn size="sm" variant="accent" onClick={() => { setSearch(""); setLibraryOpen(true); }}>
+            <Plus size={14} /> Add section
+          </Btn>
+          <Btn size="sm" onClick={() => addSection("canvas")}><Plus size={14}/> Freeform canvas</Btn>
+          <span className="text-xs text-muted-foreground">Click to edit · Drag to move · Drop a photo to replace it</span>
+        </div>
+      )}
+      <div className="flex flex-col items-start gap-3 lg:flex-row">
         {/* Navigator */}
-        <div className="sticky top-[4.25rem] w-64 shrink-0 rounded-sm border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-3 py-2">
-            <h2 className="font-mono text-[0.62rem] tracking-[0.18em] uppercase text-muted-foreground">Sections</h2>
-            <Btn size="sm" variant="accent" onClick={() => setLibraryOpen(true)}>
-              <Plus size={14} /> Add
-            </Btn>
-          </div>
+        {canEdit && showSections && <div className="w-full shrink-0 rounded-lg border border-border bg-card lg:sticky lg:top-[4.25rem] lg:w-60">
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
             <SortableContext items={sections.map((s) => s.uid)} strategy={verticalListSortingStrategy}>
               <ul className="max-h-[calc(100vh-13rem)] overflow-y-auto p-1.5" aria-label="Page sections">
@@ -686,15 +825,10 @@ export default function PageEditor() {
               </ul>
             </SortableContext>
           </DndContext>
-        </div>
+        </div>}
 
-        {/* Canvas — only this centre preview changed (Meena, 2026-12-27):
-            the outer panel and everything around it stay exactly as they
-            were; inside, PagePreview renders the real page at the true
-            device width. The frame height matches the old canvas's
-            visual dominance; the page scrolls inside it. */}
-        <div className="min-w-0 flex-1 rounded-sm border border-border bg-secondary/30 p-3">
-          <div className="h-[calc(100vh-10.25rem)] min-h-[560px]">
+        <div className="sticky top-16 z-10 w-full min-w-0 rounded-lg border border-border bg-secondary p-2 lg:flex-1">
+          <div className="h-[44vh] lg:h-[calc(100vh-15rem)] lg:min-h-[400px]">
             <PagePreview
               slug={page.slug}
               title={page.title}
@@ -702,8 +836,10 @@ export default function PageEditor() {
               moduleData={moduleData}
               device={device}
               selectable
+              actions={canEdit ? actions : undefined}
               selectedUid={selectedUid}
-              onSelectSection={setSelectedUid}
+              onSelectSection={editFromCanvas}
+              onMoveSection={canEdit ? moveOnCanvas : undefined}
               scrollRequest={scrollRequest}
               onPreviewKeyDown={onEditorKeyDown}
             />
@@ -711,16 +847,17 @@ export default function PageEditor() {
         </div>
 
         {/* Inspector */}
-        <div
-          className="sticky top-[4.25rem] max-h-[calc(100vh-5.5rem)] shrink-0 overflow-y-auto rounded-sm border border-border bg-card"
-          style={{ width: inspectorWidth }}
+        {canEdit && showFields && <div
+          ref={inspector}
+          className="relative w-full shrink-0 overflow-y-auto rounded-lg lg:sticky lg:top-[4.25rem] lg:max-h-[calc(100vh-5.5rem)] lg:w-[var(--panel-width)] border border-border bg-card"
+          style={{ "--panel-width": inspectorWidth + "px" } as React.CSSProperties}
         >
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize inspector (double-click to reset)"
             title="Drag to resize the inspector — double-click to reset"
-            className="group absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize touch-none"
+            className="group absolute hidden lg:block inset-y-0 left-0 z-10 w-2 cursor-col-resize touch-none"
             onPointerDown={onInspectorDragStart}
             onPointerMove={onInspectorDragMove}
             onPointerUp={onInspectorDragEnd}
@@ -730,10 +867,10 @@ export default function PageEditor() {
             <span className="absolute inset-y-0 left-0 w-0.5 bg-transparent transition-colors group-hover:bg-accent" />
           </div>
           <div className="border-b border-border px-4 py-2.5">
-            <h2 className="font-mono text-[0.62rem] tracking-[0.18em] uppercase text-muted-foreground">Inspector</h2>
+            <h2 className="font-mono text-[0.62rem] tracking-[0.18em] uppercase text-muted-foreground">Edit section</h2>
           </div>
           {selected && selectedSpec ? (
-            <div className="space-y-4 px-4 py-4">
+            <div key={selected.uid} className="space-y-4 px-4 py-4">
               <div>
                 <p className="font-display text-lg tracking-wide">{selectedSpec.name}</p>
                 <p className="text-xs text-muted-foreground">{selectedSpec.description}</p>
@@ -746,6 +883,23 @@ export default function PageEditor() {
                   label="Section visible"
                 />
               </div>
+              {selected.type === "canvas" && <BoardPanel board={selected.config as Board} edit={actions.board(selected.uid)}
+                change={(config, structural) => updateSection(selected.uid, { config }, structural)}
+                addImage={() => actions.image(selected.uid, "new")}
+                destinations={sections.flatMap((s, i) => s.type === "canvas" && s !== selected && s.config.layers.length < 60
+                  ? [{ uid: s.uid, name: "Canvas in section " + (i + 1) }] : [])}
+                transfer={(id, to) => {
+                  const layer = selected.config.layers.find((item: Layer) => item.id === id);
+                  if (!layer) return;
+                  const moved = { ...layer, id: crypto.randomUUID() };
+                  commit(sections.map((s) => {
+                    if (s === selected) return { ...s, config: { ...s.config, layers: s.config.layers.filter((item: Layer) => item.id !== id) } };
+                    if (s.uid === to) return { ...s, config: { ...s.config, layers: [...s.config.layers, moved] } };
+                    return s;
+                  }), true);
+                  selectAndScroll(to);
+                  setLayerId(moved.id);
+                }} />}
               {selectedSpec.note && <Notice tone="warn">{selectedSpec.note}</Notice>}
               {selectedSpec.moduleLink && (
                 <Link
@@ -759,19 +913,24 @@ export default function PageEditor() {
                   <ArrowRight size={14} />
                 </Link>
               )}
-              {selectedSpec.fields.map((field) => (
-                <FieldRenderer
-                  key={field.path}
-                  spec={field}
-                  root={selected.config}
-                  ctx={{ pages: allPages, sectionType: selected.type, sectionConfig: selected.config }}
-                  onChange={(nextConfig) => updateSection(selected.uid, { config: nextConfig })}
-                />
+              {selectedSpec.fields.filter(({ path }) => {
+                if (selected.type !== "hero") return true;
+                if (page.slug === "shop" || page.slug === "news") return ["eyebrow", "heading"].includes(path);
+                if (selected.config.variant === "fullscreen") return path !== "heading";
+                return ["variant", "eyebrow", "heading"].includes(path) ||
+                  (path === "backgroundImage" && selected.config.variant === "page-banner");
+              }).map((field) => (
+                <div key={field.path} data-field={field.path}>
+                  <FieldRenderer
+                    spec={field}
+                    root={selected.config}
+                    ctx={{ pages: allPages, sectionType: selected.type, sectionConfig: selected.config }}
+                    onChange={(nextConfig) => updateSection(selected.uid, { config: nextConfig })}
+                  />
+                </div>
               ))}
-              <fieldset className="rounded-sm border border-border p-3">
-                <legend className="px-1 font-mono text-[0.62rem] tracking-[0.18em] uppercase text-muted-foreground">
-                  Design
-                </legend>
+              {selected.type !== "canvas" && <details className="rounded-sm border border-border p-3">
+                <summary className="cursor-pointer text-sm font-medium">Design options</summary>
                 <div className="space-y-3">
                   {DESIGN_FIELDS.map((field) => (
                     <FieldRenderer
@@ -790,20 +949,23 @@ export default function PageEditor() {
                     />
                   ))}
                 </div>
-              </fieldset>
+              </details>}
             </div>
           ) : (
             <p className="px-4 py-6 text-sm text-muted-foreground">
               Select a section in the list or on the canvas to edit its properties.
             </p>
           )}
-        </div>
+        </div>}
       </div>
 
       {/* Section library */}
       <Modal open={libraryOpen} onClose={() => setLibraryOpen(false)} title="Add a section" wide>
+        <input type="search" aria-label="Find a section" placeholder="Find a section, e.g. gallery" className={cx(inputCls, "mb-3")}
+          value={search} onChange={(e) => setSearch(e.target.value)} />
+        {library.length === 0 && <p>No matching sections. Try another word.</p>}
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {SECTION_TYPES.map((type) => {
+          {library.map((type) => {
             const spec = SECTION_SPECS[type];
             return (
               <button
@@ -820,23 +982,14 @@ export default function PageEditor() {
         </div>
       </Modal>
 
-      {/* Draft preview */}
-      <Modal open={preview !== null} onClose={() => setPreview(null)} title="Draft preview" wide>
+      {picker && <MediaPicker open onClose={() => setPicker(null)} onPick={(asset) => {
+        replaceImage(picker, asset);
+        setPicker(null);
+      }} />}
+      <Modal open={preview} onClose={() => setPreview(false)} title="Draft preview" wide>
         {preview && (
-          <div className="overflow-hidden rounded-sm border border-border">
-            <div className="border-b border-border bg-secondary px-3 py-1.5 font-mono text-[0.62rem] tracking-[0.14em] uppercase text-muted-foreground">
-              Unpublished draft — revision {preview.revisionId}
-            </div>
-            <PageRenderer
-              moduleData={moduleData}
-              page={{
-                slug: preview.slug,
-                title: preview.title,
-                seoTitle: preview.seoTitle,
-                metaDescription: preview.metaDescription,
-                sections: preview.sections,
-              } as CmsPage}
-            />
+          <div className="h-[72vh] rounded-lg bg-secondary p-2">
+            <PagePreview slug={page.slug} title={page.title} sections={sections} moduleData={moduleData} device={device} />
           </div>
         )}
       </Modal>
@@ -909,7 +1062,7 @@ function NavigatorItem({
     >
       <button
         type="button"
-        className="cursor-grab rounded-sm p-1 text-muted-foreground hover:bg-secondary active:cursor-grabbing"
+        className="touch-none cursor-grab rounded-sm p-1 text-muted-foreground hover:bg-secondary active:cursor-grabbing"
         aria-label={`Drag to reorder ${spec?.name ?? section.type}`}
         {...attributes}
         {...listeners}
@@ -1032,6 +1185,7 @@ function RevisionsDrawer({
   onClose: () => void;
   onRolledBack: () => void;
 }) {
+  const { hasPermission } = useAuth();
   const [revisions, setRevisions] = useState<Revision[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [rollingBack, setRollingBack] = useState<Revision | null>(null);
@@ -1085,7 +1239,7 @@ function RevisionsDrawer({
                 {revision.sectionCount} section(s) · {formatDateTime(revision.createdAt)}
                 {revision.label ? ` · ${revision.label}` : ""}
               </p>
-              {!revision.isPublished && !revision.isDraft && (
+              {hasPermission("cms.pages.restore") && !revision.isPublished && !revision.isDraft && (
                 <Btn size="sm" className="mt-2" onClick={() => setRollingBack(revision)}>
                   Roll back to this revision
                 </Btn>

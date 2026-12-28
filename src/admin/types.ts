@@ -30,6 +30,7 @@ export interface LoginResponse {
 }
 
 export interface MeResponse {
+  permissions: string[];
   user: MeUser;
   authLevel: AuthLevel;
   csrfToken: string;

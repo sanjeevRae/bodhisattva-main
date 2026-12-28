@@ -7,6 +7,8 @@
  * password-reset request always answer with the same body, whether or not
  * the email maps to an account.
  */
+import { getEffectivePermissions } from "../../services/permissions.js";
+import type { Database } from "../../database/client.js";
 import type { Request, Response } from "express";
 import type { AppConfig } from "../../config/env.js";
 import { getAuth } from "../../middleware/auth.js";
@@ -31,6 +33,7 @@ import {
 } from "./schemas.js";
 
 export interface AuthControllerDeps {
+  db: Database;
   service: AuthService;
   config: AppConfig;
 }
@@ -113,6 +116,8 @@ export function createAuthController(deps: AuthControllerDeps) {
           roles: auth.roles,
         },
         authLevel: auth.authLevel,
+        permissions: auth.authLevel === "full" && auth.isAdmin
+          ? [...await getEffectivePermissions(deps.db, auth.userId)] : [],
         csrfToken,
       });
     },

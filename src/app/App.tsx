@@ -1,5 +1,5 @@
 import { useState, useEffect, Suspense, lazy } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from "react-router";
 import { motion, MotionConfig } from "motion/react";
 import Nav from "./components/Nav";
 import EntranceIntro from "./components/EntranceIntro";
@@ -50,6 +50,12 @@ function RouteMeta() {
   return null;
 }
 
+function CustomPage() {
+  const { slug = "" } = useParams();
+  if (slug.length > 120 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return <Navigate to="/" replace />;
+  return <HomePage key={slug} slug={slug} />;
+}
+
 function Shell() {
   const [dark, setDark] = useState(false);
   const contentObscured = useWebsiteProtection();
@@ -97,6 +103,7 @@ function Shell() {
                 <Route path="/account" element={<AccountPage />} />
                 <Route path="/account/orders" element={<AccountOrdersPage />} />
                 <Route path="/account/addresses" element={<AccountAddressesPage />} />
+                <Route path="/:slug" element={<CustomPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </motion.div>

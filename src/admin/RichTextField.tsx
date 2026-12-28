@@ -136,6 +136,8 @@ export default function RichTextField({
   const [linkError, setLinkError] = useState(false);
 
   const editor = useEditor({
+    // Create after mount so a discarded concurrent render cannot leave a destroyed editor.
+    immediatelyRender: false,
     extensions: [
       StarterKit.configure({
         heading: { levels: [2, 3, 4] },
@@ -179,14 +181,14 @@ export default function RichTextField({
 
   // Keep the stats footer truthful from first render.
   useEffect(() => {
-    if (editor) setStats(countWords(editor));
+    if (editor && !editor.isDestroyed) setStats(countWords(editor));
   }, [editor]);
 
   // External value changes (page-level undo/redo, section reload) flow
   // in; our own edits echo back identical HTML and are skipped. Source
   // mode owns the value while it is open, so it is exempt.
   useEffect(() => {
-    if (!editor || source !== null) return;
+    if (!editor || editor.isDestroyed || source !== null) return;
     const current = editor.isEmpty ? "" : editor.getHTML();
     if (value !== current && value !== lastEmitted.current) {
       editor.commands.setContent(value || "", { emitUpdate: false });
@@ -194,7 +196,7 @@ export default function RichTextField({
     }
   }, [value, editor, source]);
 
-  if (!editor) return null;
+  if (!editor || editor.isDestroyed) return null;
 
   const openSource = () => {
     setLinkUrl(null);

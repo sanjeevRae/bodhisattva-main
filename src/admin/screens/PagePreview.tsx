@@ -1,6 +1,9 @@
+import FreeCanvas, { type Board } from "../../app/components/FreeCanvas";
+import CanvasTools, { type CanvasActions } from "./CanvasTools";
+import { canvas } from "../../app/lib/canvas";
 /**
  * PagePreview — accurate device preview for the PageEditor centre
- * canvas only (the draft-preview modal is unchanged).
+ * canvas and the draft-preview modal.
  *
  * Why an iframe: constraining a div to 390px does NOT make the page
  * render as a phone. Tailwind breakpoints, vw/vh units, h-screen
@@ -11,13 +14,7 @@
  * same-origin iframe whose width is the true device width
  * (1440 / 768 / 390) makes the preview match the public page at that
  * device, while the frame scrolls internally like a real browser.
- * Presentation matches the original editor canvas (Meena, 2026-12-27,
- * red-box scope: change the preview part only): no caption or device
- * chrome — the frame fills the given height edge-to-edge
- * (desktop also fills its width), so the iframe's internal height is
- * derived from the panel aspect (panelHeight / scale) rather than a
- * fixed 900/1024/844 box scaled down with empty space below. vh units
- * therefore match the visible frame, like a taller real viewport.
+ * Use a stable viewport height so vh units do not change when panels resize.
  *
  * The iframe gets its own React root (MemoryRouter at the page's
  * public path, so Nav active/hero states are correct) and cloned
@@ -29,13 +26,13 @@
  * Safety: the preview uses the inert PreviewCustomerProvider (no
  * session/cart fetches, mutations are no-ops), link clicks and form
  * submits are captured and prevented, and in selectable (canvas)
- * mode section content is `inert` so clicks only select the section.
+ * mode the public markup stays inert beneath editor controls.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { motion, MotionConfig } from "motion/react";
-import { Search, ShoppingBag } from "lucide-react";
+import { GripVertical, Search, ShoppingBag } from "lucide-react";
 import Footer from "../../app/components/Footer";
 import Nav from "../../app/components/Nav";
 import NewsArchive from "../../app/components/NewsArchive";
@@ -69,8 +66,10 @@ export interface PagePreviewProps {
   device: PreviewDevice;
   /** Canvas mode: click/keyboard selects sections, hidden sections ghost. */
   selectable?: boolean;
+  actions?: CanvasActions;
   selectedUid?: string | null;
-  onSelectSection?: (uid: string) => void;
+  onSelectSection?: (uid: string, text?: string) => void;
+  onMoveSection?: (uid: string, target: string, after: boolean) => void;
   /** Scroll the frame to this section whenever `nonce` changes. */
   scrollRequest?: { uid: string; nonce: number } | null;
   /** Forward keydowns from inside the frame (editor undo/redo). */
@@ -89,8 +88,13 @@ function PreviewDocument({
   selectable,
   selectedUid,
   onSelectSection,
-}: Required<Pick<PagePreviewProps, "slug" | "title" | "sections" | "selectable">> &
-  Pick<PagePreviewProps, "moduleData" | "selectedUid" | "onSelectSection">) {
+  onMoveSection,
+  actions,
+  device,
+}: Required<Pick<PagePreviewProps, "slug" | "title" | "sections" | "selectable" | "device">> &
+  Pick<PagePreviewProps, "moduleData" | "selectedUid" | "onSelectSection" | "onMoveSection" | "actions">) {
+  const dragging = useRef<string | null>(null);
+  const [drop, setDrop] = useState<{ uid: string; after: boolean } | null>(null);
   const [dark, setDark] = useState(false);
   const [newsQuery, setNewsQuery] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -126,9 +130,9 @@ function PreviewDocument({
       return (
         <div className="bg-secondary border-b border-border py-20">
           <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-            <p className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
+            <p {...canvas(section, "eyebrow")} className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
             <div className="flex items-end justify-between">
-              <h1 className="font-display text-5xl md:text-6xl font-medium">{section.config.heading}</h1>
+              <h1 {...canvas(section, "heading")} className="font-display text-5xl md:text-6xl font-medium">{section.config.heading}</h1>
               <div className="flex items-center gap-2 ml-4">
                 <ShoppingBag size={17} className="text-accent" />
                 <span className="font-mono text-sm text-accent font-medium">0</span>
@@ -142,8 +146,8 @@ function PreviewDocument({
       return (
         <div className="bg-secondary border-b border-border py-20">
           <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-            <p className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
-            <h1 className="font-display text-5xl md:text-6xl font-medium mb-10">{section.config.heading}</h1>
+            <p {...canvas(section, "eyebrow")} className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
+            <h1 {...canvas(section, "heading")} className="font-display text-5xl md:text-6xl font-medium mb-10">{section.config.heading}</h1>
             <div className="relative max-w-2xl">
               <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -170,6 +174,7 @@ function PreviewDocument({
     const primary = unit[0];
     if (!primary) return node;
     const selected = unit.find((s) => s.uid === selectedUid) ?? null;
+    const free = primary.type === "canvas" && !!actions;
     const hidden = unit.filter((s) => !s.isVisible);
     const labelFor = (s: PreviewSection) => SECTION_SPECS[s.type]?.name ?? s.type;
     return (
@@ -186,7 +191,8 @@ function PreviewDocument({
         }
         aria-pressed={selectable ? Boolean(selected) : undefined}
         className={cx(
-          "relative scroll-mt-20",
+          "group/section relative scroll-mt-20",
+          selectable && "select-none",
           selectable && "cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
           selected && "outline outline-2 -outline-offset-2 outline-accent",
         )}
@@ -205,7 +211,40 @@ function PreviewDocument({
             e.clientY >= rect.top &&
             e.clientY <= rect.bottom;
           const target = unit.length > 1 && inForm ? unit[1] : primary;
-          onSelectSection(target.uid);
+          // The inert public markup cannot be an event target. Match the
+          // text under the pointer without enabling any public controls.
+          const doc = e.currentTarget.ownerDocument;
+          const walker = doc.createTreeWalker(e.currentTarget.lastElementChild!, NodeFilter.SHOW_TEXT);
+          const range = doc.createRange();
+          let text: string | undefined;
+          while (walker.nextNode()) {
+            range.selectNodeContents(walker.currentNode);
+            if (Array.from(range.getClientRects()).some((r) =>
+              e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+            )) {
+              text = walker.currentNode.textContent?.trim();
+              break;
+            }
+          }
+          onSelectSection(target.uid, text);
+        }}
+        onDragOver={(e) => {
+          if (!dragging.current || unit.some((s) => s.uid === dragging.current)) return;
+          e.preventDefault();
+          const source = sections.findIndex((s) => s.uid === dragging.current);
+          const after = source < indices[0];
+          if (drop?.uid !== primary.uid || drop.after !== after) setDrop({ uid: primary.uid, after });
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const uid = dragging.current;
+          dragging.current = null;
+          setDrop(null);
+          if (!uid || drop?.uid !== primary.uid) return;
+          onMoveSection?.(uid, drop.after ? unit[unit.length - 1].uid : primary.uid, drop.after);
         }}
         onKeyDown={(e) => {
           if (!selectable || !onSelectSection) return;
@@ -215,9 +254,24 @@ function PreviewDocument({
           }
         }}
       >
-        {selected && (
-          <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-sm bg-accent px-2 py-0.5 font-mono text-[0.6rem] tracking-[0.14em] uppercase text-accent-foreground">
-            {labelFor(selected)}
+        {drop?.uid === primary.uid && (
+          <span className={cx("pointer-events-none absolute inset-x-0 z-30 h-2 bg-accent", drop.after ? "bottom-0" : "top-0")} />
+        )}
+        {selectable && onMoveSection && !free && unit.length === 1 && (
+          <span
+            draggable
+            title="Drag to move this section"
+            onDragStart={(e) => {
+              dragging.current = primary.uid;
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", labelFor(primary));
+            }}
+            onDragEnd={() => { dragging.current = null; setDrop(null); }}
+            className={cx("absolute left-3 z-[60] flex cursor-grab items-center gap-1 rounded-md px-3 py-2 text-xl font-medium shadow-md",
+              indices[0] === 0 ? "top-20" : "top-1",
+              selected ? "bg-accent text-accent-foreground" : "bg-primary text-primary-foreground opacity-0 hover:opacity-100 group-hover/section:opacity-100")}
+          >
+            <GripVertical size={20} /> {labelFor(primary)}
           </span>
         )}
         {hidden.map((s, i) => (
@@ -235,11 +289,11 @@ function PreviewDocument({
             // wrapper and only select; nothing can navigate, submit,
             // or mutate. Draft preview keeps benign local controls
             // (filters, menu, search) working under the guards below.
-            if (node) (node as HTMLElement & { inert: boolean }).inert = selectable;
+            if (node) (node as HTMLElement & { inert: boolean }).inert = selectable && !free;
           }}
-          className={cx(hidden.length === unit.length && "opacity-40", hidden.length > 0 && hidden.length < unit.length && "[&>*]:opacity-70")}
+          className={cx(free && indices[0] === 0 && !ptWrapper && "pt-16", hidden.length === unit.length && "opacity-40", hidden.length > 0 && hidden.length < unit.length && "[&>*]:opacity-70")}
         >
-          {node}
+          {free ? <FreeCanvas board={primary.config as Board} edit={actions.board(primary.uid)} /> : node}
         </div>
       </div>
     );
@@ -272,6 +326,10 @@ function PreviewDocument({
             }}
             onSubmitCapture={(e) => e.preventDefault()}
           >
+            {actions && onSelectSection && (
+              <CanvasTools key={device} actions={actions} sections={sections} device={device} selectedUid={selectedUid}
+                select={(uid) => onSelectSection(uid)} />
+            )}
             <Nav dark={dark} onToggleDark={() => setDark((d) => !d)} />
             <main>
               <motion.div
@@ -336,7 +394,7 @@ export default function PagePreview(props: PagePreviewProps) {
 
   const callbacksRef = useRef(props);
   callbacksRef.current = props;
-  const onSelectSection = useCallback((uid: string) => callbacksRef.current.onSelectSection?.(uid), []);
+  const onSelectSection = useCallback((uid: string, text?: string) => callbacksRef.current.onSelectSection?.(uid, text), []);
 
   const srcDoc = useMemo(
     () =>
@@ -345,7 +403,8 @@ export default function PagePreview(props: PagePreviewProps) {
       `<meta name="viewport" content="width=device-width, initial-scale=1">` +
       // Thin, quiet scrollbar: scrollable like a real browser, but it
       // does not fight the seamless editor canvas.
-      `<style>html,body{margin:0;padding:0}body{min-height:100vh}#preview-root{min-height:100vh}` +
+      `<style>[data-hovered],[data-editing]{outline:3px solid #d19d42;outline-offset:3px}` +
+      `html,body{margin:0;padding:0}body{min-height:100vh}#preview-root{min-height:100vh}` +
       `html{scrollbar-width:thin;scrollbar-color:rgba(122,110,88,.45) transparent}` +
       `::-webkit-scrollbar{width:8px;height:8px}` +
       `::-webkit-scrollbar-track{background:transparent}` +
@@ -367,20 +426,10 @@ export default function PagePreview(props: PagePreviewProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Fill-height sizing, previous-canvas presentation: desktop scales
-  // to the panel's full inner width; tablet/mobile are centred at
-  // their true width, never upscaled. In every case the iframe's
-  // internal height is panelHeight / scale, so the scaled frame
-  // exactly fills the panel height — no caption, no empty space
-  // below, and vh matches the visible frame.
-  const scale =
-    containerSize.width > 0
-      ? device === "desktop"
-        ? containerSize.width / viewport.width
-        : Math.min(1, containerSize.width / viewport.width)
-      : 0.5;
-  const frameHeight =
-    containerSize.height > 0 ? Math.round(containerSize.height / scale) : viewport.height;
+  const scale = containerSize.width && containerSize.height
+    ? Math.min(containerSize.width / viewport.width, containerSize.height / viewport.height, 1)
+    : 0.5;
+  const frameHeight = viewport.height;
 
   const handleLoad = useCallback(() => {
     const iframe = iframeRef.current;
@@ -430,8 +479,11 @@ export default function PagePreview(props: PagePreviewProps) {
         sections={sections}
         moduleData={moduleData}
         selectable={selectable}
+        actions={props.actions}
+        device={device}
         selectedUid={selectedUid}
         onSelectSection={onSelectSection}
+        onMoveSection={props.onMoveSection}
       />,
     );
   });
@@ -462,10 +514,10 @@ export default function PagePreview(props: PagePreviewProps) {
   }, [ready, scrollRequest]);
 
   return (
-    <div ref={containerRef} className="h-full w-full">
+    <div ref={containerRef} className="flex h-full w-full items-center justify-center">
       <div
         className={cx(
-          "relative mx-auto overflow-hidden bg-background",
+          "relative mx-auto shrink-0 overflow-hidden bg-background shadow-md",
           // Only the centred phone column gets a whisper of shadow so
           // it reads as a page on the beige panel; desktop/tablet sit
           // flush like the original canvas.
@@ -473,12 +525,13 @@ export default function PagePreview(props: PagePreviewProps) {
         )}
         style={{
           width: viewport.width * scale,
-          height: containerSize.height > 0 ? containerSize.height : frameHeight * scale,
+          height: frameHeight * scale,
         }}
       >
         <iframe
           ref={iframeRef}
           title={`${viewport.label} preview of ${title}`}
+          sandbox="allow-same-origin"
           srcDoc={srcDoc}
           onLoad={handleLoad}
           width={viewport.width}
