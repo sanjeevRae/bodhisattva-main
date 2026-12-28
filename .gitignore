@@ -21,3 +21,6 @@ server/storage/
 docs/phase-8/drill/
 *.tsbuildinfo
 .history
+# cPanel runtime (uploads + Passenger restart)
+private-storage/
+server/tmp/
