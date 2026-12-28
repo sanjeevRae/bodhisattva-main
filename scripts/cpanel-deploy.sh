@@ -20,8 +20,10 @@ if [ "${BODHI_DEPLOY_CHILD:-}" != "1" ]; then
   DONE="$HOME/.bodhisattva-deploy.done"
   FLAG="$HOME/.bodhisattva-deploy.flag"
   CRON_LINE="* * * * * test -f $FLAG && rm -f $FLAG && { BODHI_DEPLOY_CHILD=1 /bin/bash $REPO_ROOT/scripts/cpanel-deploy.sh > $LOG 2>&1; echo \$? > $DONE; }"
+  # Best-effort only: crontab is permission-denied inside the deploy task,
+  # so the watcher is installed once from Terminal. Never fail here.
   if ! crontab -l 2>/dev/null | grep -qF ".bodhisattva-deploy.flag"; then
-    (crontab -l 2>/dev/null; echo "$CRON_LINE") | crontab -
+    (crontab -l 2>/dev/null; echo "$CRON_LINE") | crontab - 2>/dev/null || true
   fi
   rm -f "$DONE"
   touch "$FLAG"
