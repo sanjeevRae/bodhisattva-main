@@ -49,9 +49,13 @@ npm install --prefix "$REPO_ROOT" --no-save --include=dev \
   @tailwindcss/oxide-linux-x64-gnu@4.1.12 \
   @rollup/rollup-linux-x64-gnu@4.62.4 \
   @esbuild/linux-x64@0.25.12
-# cPanel deploy runs under tighter memory limits than Terminal; cap the
-# Node heap so rollup's Wasm parser can allocate (OOM learned 2026-12-28).
-NODE_OPTIONS="--max-old-space-size=768" npm --prefix "$REPO_ROOT" run build
+# cPanel deploy runs under tighter virtual-memory limits than Terminal and
+# Node's Wasm (undici llhttp, rollup parseAst) OOMs allocating (2026-12-28).
+# Raise the shell limits where allowed, cap the heap, and disable the
+# experimental fetch/undici Wasm path for the build.
+ulimit -v unlimited 2>/dev/null || true
+ulimit -m unlimited 2>/dev/null || true
+NODE_OPTIONS="--max-old-space-size=512 --no-experimental-fetch" npm --prefix "$REPO_ROOT" run build
 
 # Shared package.
 npm install --prefix "$REPO_ROOT/shared" --include=dev
