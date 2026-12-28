@@ -524,6 +524,13 @@ export const SECTION_SPECS: Record<string, SectionSpec> = {
     defaultConfig: () => ({ heading: "Stay in touch", buttonLabel: "Subscribe" }),
   },
 
+  canvas: {
+    type: "canvas",
+    name: "Freeform canvas",
+    description: "Arrange text, images, buttons and shapes anywhere on a blank canvas.",
+    fields: [],
+    defaultConfig: () => ({ height: 56, background: "#f3eee3", layers: [] }),
+  },
   spacer: {
     type: "spacer",
     name: "Spacer",

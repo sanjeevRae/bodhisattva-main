@@ -1,3 +1,5 @@
+import FreeCanvas, { type Board } from "./FreeCanvas";
+import { canvas } from "../lib/canvas";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { motion } from "motion/react";
@@ -68,8 +70,9 @@ function exhibitionLocLine(ex: ExhibitionRecord): string {
 // path for an id comes from the primary menu (see lib/api.getPagePathMap).
 // ---------------------------------------------------------------------------
 
-export function CmsLink({ link, className, children }: {
+export function CmsLink({ link, className, children, element }: {
   link: CmsLinkRef;
+  element?: ReturnType<typeof canvas>;
   className?: string;
   children?: ReactNode;
 }) {
@@ -77,14 +80,15 @@ export function CmsLink({ link, className, children }: {
   const navigate = useNavigate();
   const label = children ?? link.label;
   if (link.kind === "url" && link.url) {
-    return <a href={link.url} className={className}>{label}</a>;
+    return <a {...element} href={link.url} className={className}>{label}</a>;
   }
   const path = link.pageId != null ? pathMap?.get(link.pageId) : undefined;
-  if (path) return <Link to={path} className={className}>{label}</Link>;
+  if (path) return <Link {...element} to={path} className={className}>{label}</Link>;
   // Path map still loading (or unknown id): keep the element and resolve
   // at click time — by then the cached map is available.
   return (
     <button
+      {...element}
       type="button"
       className={className}
       onClick={() => {
@@ -154,7 +158,7 @@ export function HeroSection({ section, bannerClass = "h-[62vh] min-h-[460px]" }:
         <div className="absolute inset-0 bg-[#1C1A16]">
           {config.backgroundImage && (
             <PlacedImage
-              src={config.backgroundImage.url}
+              {...canvas(section, "backgroundImage", true)} src={config.backgroundImage.url}
               alt={config.backgroundImage.alt}
               placement={config.backgroundImage.placement}
               onLoad={() => setLoaded(true)}
@@ -166,19 +170,19 @@ export function HeroSection({ section, bannerClass = "h-[62vh] min-h-[460px]" }:
         </div>
         <div className="relative z-10 max-w-screen-xl mx-auto px-6 lg:px-10 pb-20 w-full">
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}>
-            <p className="font-mono text-[0.64rem] tracking-[0.32em] uppercase text-white/65 mb-5 [text-shadow:0_1px_8px_rgba(0,0,0,0.65)]">{config.eyebrow}</p>
+            <p {...canvas(section, "eyebrow")} className="font-mono text-[0.64rem] tracking-[0.32em] uppercase text-white/65 mb-5 [text-shadow:0_1px_8px_rgba(0,0,0,0.65)]">{config.eyebrow}</p>
             <h1 className="font-display text-5xl sm:text-6xl md:text-7xl lg:text-[5.5rem] font-medium text-white leading-[0.92] mb-7 max-w-4xl">
-              {config.headingLine1}<br /><em className="font-sans italic font-light text-amber-200/90">{config.headingAccent}</em>
+              <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-amber-200/90">{config.headingAccent}</em>
             </h1>
-            <p className="font-sans text-base text-white/75 max-w-md leading-relaxed mb-10 font-light">{config.subtext}</p>
+            <p {...canvas(section, "subtext")} className="font-sans text-base text-white/75 max-w-md leading-relaxed mb-10 font-light">{config.subtext}</p>
             <div className="flex flex-wrap gap-4">
               {config.primaryCta && (
-                <CmsLink link={config.primaryCta} className="inline-flex items-center gap-2 bg-amber-800/85 hover:bg-amber-800 text-amber-50 px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans transition-colors">
+                <CmsLink element={canvas(section, "primaryCta.label")} link={config.primaryCta} className="inline-flex items-center gap-2 bg-amber-800/85 hover:bg-amber-800 text-amber-50 px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans transition-colors">
                   {config.primaryCta.label} <ArrowRight size={13} />
                 </CmsLink>
               )}
               {config.secondaryCta && (
-                <CmsLink link={config.secondaryCta} className="inline-flex items-center gap-2 border border-white/28 text-white/75 px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans hover:border-white hover:text-white transition-all">
+                <CmsLink element={canvas(section, "secondaryCta.label")} link={config.secondaryCta} className="inline-flex items-center gap-2 border border-white/28 text-white/75 px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans hover:border-white hover:text-white transition-all">
                   {config.secondaryCta.label}
                 </CmsLink>
               )}
@@ -199,27 +203,27 @@ export function HeroSection({ section, bannerClass = "h-[62vh] min-h-[460px]" }:
     return (
       <section className={`relative ${bannerClass} flex items-end overflow-hidden mt-16`}>
         {config.backgroundImage && (
-          <PlacedImage src={config.backgroundImage.url} alt={config.backgroundImage.alt} placement={config.backgroundImage.placement} className="absolute inset-0 w-full h-full object-cover" />
+          <PlacedImage {...canvas(section, "backgroundImage", true)} src={config.backgroundImage.url} alt={config.backgroundImage.alt} placement={config.backgroundImage.placement} className="absolute inset-0 w-full h-full object-cover" />
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-[#0F0D0A]/85 via-[#0F0D0A]/30 to-transparent" />
         <div className="relative z-10 max-w-screen-xl mx-auto px-6 lg:px-10 pb-16 w-full">
-          <p className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-white mb-3 [text-shadow:0_1px_8px_rgba(0,0,0,0.7)]">{config.eyebrow}</p>
-          <h1 className="font-display text-5xl md:text-6xl font-medium text-white [text-shadow:0_1px_14px_rgba(0,0,0,0.45)]">{config.heading}</h1>
+          <p {...canvas(section, "eyebrow")} className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-white mb-3 [text-shadow:0_1px_8px_rgba(0,0,0,0.7)]">{config.eyebrow}</p>
+          <h1 {...canvas(section, "heading")} className="font-display text-5xl md:text-6xl font-medium text-white [text-shadow:0_1px_14px_rgba(0,0,0,0.45)]">{config.heading}</h1>
         </div>
       </section>
     );
   }
 
   // title-band
-  return <TitleBand eyebrow={config.eyebrow} heading={config.heading} />;
+  return <TitleBand section={section} eyebrow={config.eyebrow} heading={config.heading} />;
 }
 
-export function TitleBand({ eyebrow, heading }: { eyebrow?: string; heading?: string }) {
+export function TitleBand({ eyebrow, heading, section }: { section?: CmsSection; eyebrow?: string; heading?: string }) {
   return (
     <div className="bg-secondary py-20 border-b border-border">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-        <p className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{eyebrow}</p>
-        <h1 className="font-display text-5xl md:text-6xl font-medium">{heading}</h1>
+        <p {...(section && canvas(section, "eyebrow"))} className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{eyebrow}</p>
+        <h1 {...(section && canvas(section, "heading"))} className="font-display text-5xl md:text-6xl font-medium">{heading}</h1>
       </div>
     </div>
   );
@@ -242,7 +246,8 @@ function ImageTextSection({ section }: { section: CmsSection }) {
           <div className="grid grid-cols-2 gap-4">
             {images.map((image, i) => (
               <motion.div
-                key={image.url}
+                key={i}
+                {...canvas(section, `images.${i}`, true)}
                 initial={{ opacity: 0, y: 16 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true }}
@@ -254,9 +259,9 @@ function ImageTextSection({ section }: { section: CmsSection }) {
             ))}
           </div>
           <div>
-            <SectionLabel>{config.sectionLabel}</SectionLabel>
+            <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
             <h2 className="font-display text-4xl md:text-5xl font-medium leading-[1.08] mb-6">
-              {config.headingLine1}<br /><em className="font-sans italic font-light text-accent">{config.headingAccent}</em>
+              <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-accent">{config.headingAccent}</em>
             </h2>
             <RichHtml html={config.paragraph} className="font-sans text-sm text-muted-foreground leading-relaxed mb-8 font-light" />
             {config.stats && (
@@ -270,7 +275,7 @@ function ImageTextSection({ section }: { section: CmsSection }) {
               </div>
             )}
             {config.cta && (
-              <CmsLink link={config.cta} className="inline-flex items-center gap-2 bg-accent text-accent-foreground px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans hover:opacity-90 transition-opacity">
+              <CmsLink element={canvas(section, "cta.label")} link={config.cta} className="inline-flex items-center gap-2 bg-accent text-accent-foreground px-7 py-3.5 text-[0.7rem] tracking-[0.18em] uppercase font-sans hover:opacity-90 transition-opacity">
                 {config.cta.label} <ArrowRight size={13} />
               </CmsLink>
             )}
@@ -286,9 +291,9 @@ function ImageTextSection({ section }: { section: CmsSection }) {
       <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
         <div className="grid lg:grid-cols-2 gap-20 items-start">
           <div>
-            <SectionLabel>{config.sectionLabel}</SectionLabel>
+            <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
             <h2 className="font-display text-3xl md:text-4xl font-medium mb-8 leading-[1.1]">
-              {config.headingLine1}<br /><em className="font-sans italic font-light text-accent">{config.headingAccent}</em>
+              <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-accent">{config.headingAccent}</em>
             </h2>
             <div className="space-y-5">
               {paragraphs.map((p, i) => (
@@ -298,7 +303,7 @@ function ImageTextSection({ section }: { section: CmsSection }) {
           </div>
           <div className="space-y-5">
             {config.image && (
-              <div className="aspect-video overflow-hidden bg-muted">
+              <div {...canvas(section, "image", true)} className="aspect-video overflow-hidden bg-muted">
                 <PlacedImage src={config.image.url} alt={config.image.alt} placement={config.image.placement} className="w-full h-full object-cover" />
               </div>
             )}
@@ -318,22 +323,22 @@ function ImageTextSection({ section }: { section: CmsSection }) {
       <section className="py-28 max-w-screen-xl mx-auto px-6 lg:px-10">
         <div className="grid lg:grid-cols-2 gap-20 items-center">
           <motion.div initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}>
-            <SectionLabel>{config.sectionLabel}</SectionLabel>
+            <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
             <h2 className="font-display text-4xl md:text-5xl font-medium leading-[1.08] mb-8">
-              {config.headingLine1}<br /><em className="font-sans italic font-light text-accent">{config.headingAccent}</em>
+              <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-accent">{config.headingAccent}</em>
             </h2>
             {paragraphs.map((p, i) => (
               <RichHtml key={i} html={p} className={`font-sans text-sm text-muted-foreground leading-relaxed font-light ${i < paragraphs.length - 1 ? "mb-5" : "mb-10"}`} />
             ))}
             {config.cta && (
-              <CmsLink link={config.cta} className="inline-flex items-center gap-2 text-[0.7rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 hover:text-accent hover:border-accent transition-colors">
+              <CmsLink element={canvas(section, "cta.label")} link={config.cta} className="inline-flex items-center gap-2 text-[0.7rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 hover:text-accent hover:border-accent transition-colors">
                 {config.cta.label} <ArrowRight size={12} />
               </CmsLink>
             )}
           </motion.div>
           <motion.div initial={{ opacity: 0, x: 16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1], delay: 0.08 }} className="relative">
             {config.image && (
-              <div className={`${ASPECT_CLASS[config.imageAspect as string] ?? "aspect-[4/5]"} overflow-hidden bg-muted`}>
+              <div {...canvas(section, "image", true)} className={`${ASPECT_CLASS[config.imageAspect as string] ?? "aspect-[4/5]"} overflow-hidden bg-muted`}>
                 <PlacedImage src={config.image.url} alt={config.image.alt} placement={config.image.placement} className="w-full h-full object-cover hover:scale-105 transition-transform duration-700" />
               </div>
             )}
@@ -353,16 +358,16 @@ function ImageTextSection({ section }: { section: CmsSection }) {
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
       <div className="grid lg:grid-cols-2 gap-20 items-center">
         <div>
-          <SectionLabel>{config.sectionLabel}</SectionLabel>
+          <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
           <h2 className="font-display text-4xl md:text-5xl font-medium leading-[1.08] mb-8">
-            {config.headingLine1}<br /><em className="font-sans italic font-light text-accent">{config.headingAccent}</em>
+            <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-accent">{config.headingAccent}</em>
           </h2>
           {paragraphs.map((p, i) => (
             <RichHtml key={i} html={p} className={`font-sans text-sm text-muted-foreground leading-relaxed font-light ${i < paragraphs.length - 1 ? "mb-5" : ""}`} />
           ))}
         </div>
         {config.image && (
-          <div className={`${ASPECT_CLASS[config.imageAspect as string] ?? "aspect-[4/3]"} overflow-hidden bg-muted`}>
+          <div {...canvas(section, "image", true)} className={`${ASPECT_CLASS[config.imageAspect as string] ?? "aspect-[4/3]"} overflow-hidden bg-muted`}>
             <PlacedImage src={config.image.url} alt={config.image.alt} placement={config.image.placement} className="w-full h-full object-cover" />
           </div>
         )}
@@ -408,9 +413,9 @@ function RichTextSection({ section }: { section: CmsSection }) {
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
       <div className="grid lg:grid-cols-5 gap-16">
         <div className="lg:col-span-3">
-          <SectionLabel>{config.sectionLabel}</SectionLabel>
+          <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
           <h2 className="font-display text-3xl md:text-4xl font-medium mb-8 leading-[1.1]">
-            {config.headingLine1}<br /><em className="font-sans italic font-light text-accent">{config.headingAccent}</em>
+            <span {...canvas(section, "headingLine1")} className="inline-block">{config.headingLine1}</span><br /><em {...canvas(section, "headingAccent")} className="inline-block font-sans italic font-light text-accent">{config.headingAccent}</em>
           </h2>
           {paragraphs.map((p, i) => (
             <RichHtml
@@ -529,8 +534,8 @@ function TestimonialsSection({ section, moduleData }: { section: CmsSection; mod
     const items = records.filter((t) => t.context === context);
     return (
       <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
-        <SectionLabel>{config.sectionLabel}</SectionLabel>
-        <h2 className="font-display text-3xl md:text-4xl font-medium mb-12">{config.heading}</h2>
+        <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
+        <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-12">{config.heading}</h2>
         <div className="grid md:grid-cols-3 gap-6">
           {items.map((s) => (
             <div key={s.id} className="bg-secondary p-8 border border-border">
@@ -586,8 +591,8 @@ function HistoryTimelineSection({ section }: { section: CmsSection }) {
   return (
     <section className="bg-secondary py-24 border-y border-border">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-        <SectionLabel>{config.sectionLabel}</SectionLabel>
-        <h2 className="font-display text-3xl font-medium mb-14">{config.heading}</h2>
+        <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
+        <h2 {...canvas(section, "heading")} className="font-display text-3xl font-medium mb-14">{config.heading}</h2>
         <div className="relative overflow-x-auto pb-2">
           <div className="flex min-w-[680px]">
             {items.map((item, i) => (
@@ -616,8 +621,8 @@ function DirectorySection({ section }: { section: CmsSection }) {
   const groups: { title: string; items: string[] }[] = config.groups ?? [];
   return (
     <section className="max-w-screen-xl mx-auto px-6 lg:px-10 pb-24">
-      <SectionLabel>{config.sectionLabel}</SectionLabel>
-      <h2 className="font-display text-3xl font-medium mb-8">{config.heading}</h2>
+      <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
+      <h2 {...canvas(section, "heading")} className="font-display text-3xl font-medium mb-8">{config.heading}</h2>
       <div className="border border-border bg-secondary">
         <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border">
           {groups.map((fl) => (
@@ -649,11 +654,11 @@ function CtaSection({ section }: { section: CmsSection }) {
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10 flex flex-col md:flex-row items-center justify-between gap-10">
         <div>
           <SectionLabel light>{config.sectionLabel}</SectionLabel>
-          <h2 className="font-display text-3xl md:text-4xl font-medium mb-3">{config.heading}</h2>
+          <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-3">{config.heading}</h2>
           <p className="font-sans text-sm text-primary-foreground/48 max-w-lg font-light leading-relaxed">{config.text}</p>
         </div>
         {config.cta && (
-          <CmsLink link={config.cta} className="shrink-0 flex items-center gap-3 bg-accent text-accent-foreground px-8 py-4 text-[0.68rem] tracking-[0.2em] uppercase font-sans hover:opacity-90 transition-opacity">
+          <CmsLink element={canvas(section, "cta.label")} link={config.cta} className="shrink-0 flex items-center gap-3 bg-accent text-accent-foreground px-8 py-4 text-[0.68rem] tracking-[0.2em] uppercase font-sans hover:opacity-90 transition-opacity">
             <Play size={15} /> {config.cta.label}
           </CmsLink>
         )}
@@ -672,7 +677,7 @@ function PartnerListSection({ section }: { section: CmsSection }) {
   return (
     <section className="bg-secondary py-14 border-t border-border">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10 text-center">
-        <p className="font-mono text-[0.6rem] tracking-[0.25em] uppercase text-muted-foreground mb-8">{config.heading}</p>
+        <p {...canvas(section, "heading")} className="font-mono text-[0.6rem] tracking-[0.25em] uppercase text-muted-foreground mb-8">{config.heading}</p>
         <div className="flex flex-wrap justify-center gap-x-10 gap-y-3 items-center">
           {items.map((p) =>
             // Only http(s) URLs become links — the stored value is
@@ -707,8 +712,8 @@ function TeamMembersSection({ section }: { section: CmsSection }) {
   const members: { name: string; role: string; department: string; photo?: CmsImageRef }[] = config.members ?? [];
   return (
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
-      <SectionLabel>{config.sectionLabel}</SectionLabel>
-      <h2 className="font-display text-3xl md:text-4xl font-medium mb-14">{config.heading}</h2>
+      <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
+      <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-14">{config.heading}</h2>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-8">
         {members.map((member, i) => (
           <motion.div key={`${member.name}-${member.role}`} initial={{ opacity: 0, y: 16 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.5, delay: i * 0.07 }}>
@@ -756,7 +761,7 @@ function CollectionGridSection({ section, pageSlug, moduleData }: { section: Cms
     return (
       <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 mb-10">
-          <div><SectionLabel>{config.sectionLabel}</SectionLabel><h2 className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
+          <div><SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel><h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
           <div className="flex gap-1 flex-wrap">
             {filters.map((f) => (
               <button key={f} onClick={() => setActiveFilter(f)} className={`font-mono text-[0.6rem] tracking-widest uppercase px-3.5 py-2 border transition-colors ${activeFilter === f ? "border-accent bg-accent text-accent-foreground" : "border-border text-muted-foreground hover:border-foreground hover:text-foreground"}`}>{f}</button>
@@ -787,9 +792,9 @@ function CollectionGridSection({ section, pageSlug, moduleData }: { section: Cms
     <section className="bg-secondary py-24">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
         <div className="flex items-end justify-between mb-12">
-          <div><SectionLabel>{config.sectionLabel}</SectionLabel><h2 className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
+          <div><SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel><h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
           {config.viewAllLink && (
-            <CmsLink link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
+            <CmsLink element={canvas(section, "viewAllLink.label")} link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
               {config.viewAllLink.label} <ArrowRight size={12} />
             </CmsLink>
           )}
@@ -903,7 +908,7 @@ function ExhibitionGridSection({ section, moduleData }: { section: CmsSection; m
   if (!featured) {
     return (
       <section className="py-28 max-w-screen-xl mx-auto px-6 lg:px-10">
-        <SectionLabel>{config.sectionLabel}</SectionLabel>
+        <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
       </section>
     );
   }
@@ -912,7 +917,7 @@ function ExhibitionGridSection({ section, moduleData }: { section: CmsSection; m
     .slice(0, Math.max(0, (typeof config.limit === "number" ? config.limit : 4) - 1));
   return (
     <section className="py-28 max-w-screen-xl mx-auto px-6 lg:px-10">
-      <SectionLabel>{config.sectionLabel}</SectionLabel>
+      <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
       <div className="grid lg:grid-cols-5 border border-border">
         <div className={`lg:col-span-3 relative overflow-hidden bg-muted ${list.length === 0 ? "min-h-[320px] lg:min-h-full" : "aspect-[16/10]"}`}>
           {featured.image && <PlacedImage src={featured.image.url} alt={featured.image.alt} placement={featured.image.placement} className={`w-full object-cover hover:scale-105 transition-transform duration-700 ${list.length === 0 ? "absolute inset-0 h-full" : "h-full"}`} />}
@@ -938,7 +943,7 @@ function ExhibitionGridSection({ section, moduleData }: { section: CmsSection; m
                 <p key={i} className={`font-sans text-sm text-muted-foreground leading-relaxed font-light ${i < arr.length - 1 ? "mb-4" : "mb-8"}`}>{para}</p>
               ))}
             {config.viewAllLink && (
-              <CmsLink link={config.viewAllLink} className="inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 self-start hover:text-accent hover:border-accent transition-colors">
+              <CmsLink element={canvas(section, "viewAllLink.label")} link={config.viewAllLink} className="inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 self-start hover:text-accent hover:border-accent transition-colors">
                 {config.viewAllLink.label} <ArrowRight size={12} />
               </CmsLink>
             )}
@@ -954,7 +959,7 @@ function ExhibitionGridSection({ section, moduleData }: { section: CmsSection; m
           ))}
           <div className="p-7">
             {config.viewAllLink && (
-              <CmsLink link={config.viewAllLink} className="inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 hover:text-accent hover:border-accent transition-colors">
+              <CmsLink element={canvas(section, "viewAllLink.label")} link={config.viewAllLink} className="inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans border-b border-foreground pb-0.5 hover:text-accent hover:border-accent transition-colors">
                 {config.viewAllLink.label} <ArrowRight size={12} />
               </CmsLink>
             )}
@@ -1035,9 +1040,9 @@ function NewsListingSection({ section, moduleData }: { section: CmsSection; modu
     <section className="bg-secondary py-24">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
         <div className="flex items-end justify-between mb-12">
-          <div><SectionLabel>{config.sectionLabel}</SectionLabel><h2 className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
+          <div><SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel><h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2></div>
           {config.viewAllLink && (
-            <CmsLink link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
+            <CmsLink element={canvas(section, "viewAllLink.label")} link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
               {config.viewAllLink.label} <ArrowRight size={12} />
             </CmsLink>
           )}
@@ -1078,8 +1083,8 @@ function FoundationProgramsSection({ section, moduleData }: { section: CmsSectio
   return (
     <section className="bg-secondary py-24 border-y border-border">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-        <SectionLabel>{config.sectionLabel}</SectionLabel>
-        <h2 className="font-display text-3xl md:text-4xl font-medium mb-14">{config.heading}</h2>
+        <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>
+        <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-14">{config.heading}</h2>
         <div className="grid md:grid-cols-2 gap-0 border border-border">
           {items.map((p, i) => {
             const Icon = PROGRAM_ICONS[p.iconName ?? ""] ?? BookOpen;
@@ -1130,7 +1135,7 @@ function ContactInformationColumn({ section }: { section: CmsSection }) {
   return (
     <div>
       <SectionLabel light>{config.sectionLabel}</SectionLabel>
-      <h2 className="font-display text-3xl md:text-4xl font-medium mb-10">{config.heading}</h2>
+      <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-10">{config.heading}</h2>
       <div className="space-y-7">
         {fields.map((field) => {
           const meta = CONTACT_FIELD_META[field];
@@ -1302,7 +1307,7 @@ function ContactFormColumn({ section }: { section: CmsSection }) {
 
   return (
     <div>
-      <h3 className="font-display text-2xl font-medium mb-7">{config.heading}</h3>
+      <h3 {...canvas(section, "heading")} className="font-display text-2xl font-medium mb-7">{config.heading}</h3>
       {status === "success" ? (
         <div className="border border-accent/50 bg-primary-foreground/5 px-6 py-8 text-center" role="status">
           <CheckCircle2 size={30} className="text-accent mx-auto mb-4" />
@@ -1476,7 +1481,7 @@ function ImageSection({ section }: { section: CmsSection }) {
   const config = section.config;
   const image = config.image as { url: string; alt: string } | undefined;
   if (!image) return null;
-  const img = <img src={image.url} alt={image.alt} className="w-full h-auto" />;
+  const img = <img {...canvas(section, "image", true)} src={image.url} alt={image.alt} className="w-full h-auto" />;
   return (
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
       <figure>
@@ -1488,8 +1493,7 @@ function ImageSection({ section }: { section: CmsSection }) {
           img
         )}
         {config.caption && (
-          <figcaption className="mt-4 text-center font-sans text-xs text-muted-foreground font-light">
-            {config.caption}
+          <figcaption {...canvas(section, "caption")} className="mt-4 text-center font-sans text-xs text-muted-foreground font-light">{config.caption}
           </figcaption>
         )}
       </figure>
@@ -1509,13 +1513,13 @@ function ImageGallerySection({ section }: { section: CmsSection }) {
   const columns = typeof config.columns === "number" ? config.columns : 3;
   return (
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
-      {config.sectionLabel && <SectionLabel>{config.sectionLabel}</SectionLabel>}
+      {config.sectionLabel && <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>}
       {config.heading && (
-        <h2 className="font-display text-3xl md:text-4xl font-medium mb-12">{config.heading}</h2>
+        <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-12">{config.heading}</h2>
       )}
       <div className={`grid gap-6 ${GALLERY_COLUMN_CLASS[columns] ?? GALLERY_COLUMN_CLASS[3]}`}>
-        {images.map((image) => (
-          <div key={image.url} className="overflow-hidden bg-muted">
+        {images.map((image, i) => (
+          <div key={i} {...canvas(section, `images.${i}`, true)} className="overflow-hidden bg-muted">
             <PlacedImage src={image.url} alt={image.alt} placement={image.placement} className="w-full h-full object-cover" />
           </div>
         ))}
@@ -1545,13 +1549,13 @@ function FeaturedProductsSection({ section, moduleData }: { section: CmsSection;
     <section className="py-24 max-w-screen-xl mx-auto px-6 lg:px-10">
       <div className="flex items-end justify-between mb-12">
         <div>
-          {config.sectionLabel && <SectionLabel>{config.sectionLabel}</SectionLabel>}
+          {config.sectionLabel && <SectionLabel element={canvas(section, "sectionLabel")}>{config.sectionLabel}</SectionLabel>}
           {config.heading && (
-            <h2 className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2>
+            <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium">{config.heading}</h2>
           )}
         </div>
         {config.viewAllLink && (
-          <CmsLink link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
+          <CmsLink element={canvas(section, "viewAllLink.label")} link={config.viewAllLink} className="hidden md:inline-flex items-center gap-2 text-[0.68rem] tracking-[0.18em] uppercase font-sans text-muted-foreground hover:text-accent transition-colors">
             {config.viewAllLink.label} <ArrowRight size={12} />
           </CmsLink>
         )}
@@ -1595,7 +1599,7 @@ function NewsletterSignupSection({ section }: { section: CmsSection }) {
   return (
     <section className="bg-secondary py-24 border-y border-border">
       <div className="max-w-screen-lg mx-auto px-6 text-center">
-        <h2 className="font-display text-3xl md:text-4xl font-medium mb-4">{config.heading}</h2>
+        <h2 {...canvas(section, "heading")} className="font-display text-3xl md:text-4xl font-medium mb-4">{config.heading}</h2>
         {config.text && (
           <p className="font-sans text-sm text-muted-foreground leading-relaxed font-light max-w-md mx-auto mb-10">
             {config.text}
@@ -1669,6 +1673,8 @@ function renderDefaultSection(section: CmsSection, pageSlug: string, moduleData?
       return <ContactBand info={section} />;
     case "contact_form":
       return <ContactBand form={section} />;
+    case "canvas":
+      return <FreeCanvas board={section.config as Board} />;
     case "spacer":
       return <SpacerSection />;
     case "image":
@@ -1730,7 +1736,9 @@ export default function PageRenderer({ page, renderSection, wrapSection, moduleD
       i++;
       continue;
     }
-    push(renderDefaultSection(section, page.slug, moduleData), [i]);
+    const node = renderDefaultSection(section, page.slug, moduleData);
+    const needsNavSpace = i === 0 && section.type === "canvas" && !["gallery", "about", "shop", "news"].includes(page.slug);
+    push(needsNavSpace ? <div className="pt-16">{node}</div> : node, [i]);
   }
   return <>{out}</>;
 }

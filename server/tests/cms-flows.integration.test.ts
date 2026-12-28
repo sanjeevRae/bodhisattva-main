@@ -136,6 +136,8 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
       .post("/api/auth/login")
       .send({ email: ROOT_EMAIL, password: ROOT_PASSWORD });
     expect(login.status).toBe(200);
+    const pending = await admin.get("/api/auth/me");
+    expect(pending.body.permissions).toEqual([]);
     const csrf = login.body.csrfToken as string;
     const enrol = await admin
       .post("/api/auth/mfa/enrol")
@@ -147,6 +149,8 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
       .set("X-CSRF-Token", csrf)
       .send({ code: authenticator.generate(enrol.body.secret as string) });
     expect(confirm.status).toBe(200);
+    const authenticated = await admin.get("/api/auth/me");
+    expect(authenticated.body.permissions).toContain("cms.pages.update");
     state.admin = admin;
     state.csrf = csrf;
   }, 120000);
@@ -192,6 +196,19 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
       draft.body.sections as DraftSection[],
       `Edited ${runId}`,
     );
+    const hero = edited.find((s) => s.type === "hero")!;
+    const positions = { eyebrow: { desktop: { x: 2.25, y: -8 } } };
+    hero.design = { ...hero.design, positions };
+    const canvas = {
+      background: "#ffffff", height: 60,
+      layers: [{
+        kind: "text", id: "first", text: "New exhibition", color: "#111111",
+        fill: "#FFFFFF", size: 45, align: "left", href: "", bold: false,
+        desktop: { x: 5, y: 8, w: 60, h: 30, angle: 12 },
+        mobile: { x: 10, y: 20, w: 50, h: 20, angle: 0 },
+      }],
+    };
+    edited.push({ type: "canvas", isVisible: true, config: canvas, design: null });
     const save = await admin
       .put(`/api/admin/pages/${museum.id}/draft`)
       .set("X-CSRF-Token", csrf)
@@ -201,6 +218,10 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
         sections: edited,
       });
     expect(save.status).toBe(200);
+    const reopened = await admin.get(`/api/admin/pages/${museum.id}/draft`);
+    expect(reopened.body.sections.find((s: DraftSection) => s.type === "hero").design.positions).toEqual(positions);
+
+    expect(reopened.body.sections.at(-1).config).toEqual(canvas);
 
     // Stale version → 409.
     const stale = await admin
@@ -225,6 +246,7 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
       `/api/pages/museum/preview?token=${tokenRes.body.token}`,
     );
     expect(preview.status).toBe(200);
+    expect(preview.body.sections.at(-1).config).toEqual(canvas);
     expect(heroHeading(preview.body.sections)).toBe(`Edited ${runId}`);
     const badPreview = await request(app).get(
       "/api/pages/museum/preview?token=invalid-token-value",
@@ -238,6 +260,8 @@ describe.skipIf(!RUN)("Phase 3 CMS flows (integration)", () => {
       .send({});
     expect(publish.status).toBe(200);
     const pubAfter = await request(app).get("/api/pages/museum");
+    expect(pubAfter.body.sections.find((s: DraftSection) => s.type === "hero").design.positions).toEqual(positions);
+    expect(pubAfter.body.sections.at(-1).config).toEqual(canvas);
     expect(heroHeading(pubAfter.body.sections)).toBe(`Edited ${runId}`);
 
     // Revision binding (Phase 4 review fix): a save carrying the

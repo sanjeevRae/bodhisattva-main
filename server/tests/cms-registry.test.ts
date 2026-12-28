@@ -139,19 +139,18 @@ describe("cms section registry", () => {
     expect(cleaned).not.toContain("onclick");
   });
 
-  it("registers the five Phase 4 library types", () => {
-    // The full library: 19 specification types (§11.1) + the 3 proposed
-    // additions (§11.2). The seed data exercises 17 of the 23.
+  it("registers the Phase 4 library types and the freeform canvas", () => {
     for (const type of [
       "image",
       "image_gallery",
       "featured_products",
       "divider",
       "newsletter_signup",
+      "canvas",
     ]) {
       expect(SECTION_TYPES).toContain(type);
     }
-    expect(SECTION_TYPES).toHaveLength(23);
+    expect(SECTION_TYPES).toHaveLength(24);
   });
 
   it("accepts a valid under_construction section", () => {
@@ -398,5 +397,58 @@ describe("cms section registry", () => {
     });
     const columns = withColumns.config.columns as { body: string }[];
     expect(columns[0]?.body).toBe("Text <strong>bold</strong>");
+  });
+});
+
+describe("canvas positions", () => {
+  const hero = { variant: "fullscreen", eyebrow: "Museum" };
+  it("preserves device offsets alongside existing design choices", () => {
+    const design = {
+      spacing: "compact",
+      positions: {
+        headingLine1: { desktop: { x: 1.5, y: -30 }, mobile: { x: 0, y: 18 } },
+        "primaryCta.label": { tablet: { x: -2, y: 20 } },
+      },
+    };
+    expect(validateSection("hero", hero, design).design).toEqual(design);
+  });
+
+  it.each([
+    { heading: { desktop: { x: "url(evil)", y: 1 } } },
+    { heading: { desktop: { x: 0, y: 2001 } } },
+    { heading: { desktop: { x: 0, y: 0, css: "display:none" } } },
+    { "constructor.prototype": { desktop: { x: 0, y: 0 } } },
+    { heading: { unknownDevice: { x: 0, y: 0 } } },
+  ])("rejects unsupported position data %j", (positions) => {
+    expect(() => validateSection("hero", hero, { positions })).toThrowError(AppError);
+  });
+});
+
+describe("freeform canvas", () => {
+  const box = { x: 10, y: 20, w: 50, h: 20, angle: -20 };
+  const layer = {
+    id: "title", kind: "text", text: "Gallery", color: "#222222", fill: "#123456",
+    size: 40, align: "left", bold: true, href: "", desktop: box,
+    mobile: { ...box, y: 0 }, tablet: { ...box, angle: 45 },
+  };
+  const board = { height: 55, background: "#ffffff", layers: [layer] };
+  it("keeps layer order and per-device geometry", () => {
+    const config = { ...board, layers: [layer, { ...layer, id: "art", kind: "image",
+      image: { url: "/api/media/1/file/master", alt: "Artwork" } }] };
+    expect(validateSection("canvas", config).config).toEqual(config);
+  });
+  it.each([
+    { ...layer, desktop: { ...box, x: 90 } },
+    { ...layer, mobile: { ...box, h: -1 } },
+    { ...layer, kind: "button", href: "javascript:alert(1)" },
+    { ...layer, kind: "button", href: "//external.test" },
+    { ...layer, kind: "image", image: { url: "data:text/html,script", alt: "" } },
+    { ...layer, color: "red;background:url(external)" },
+    { ...layer, style: "position:fixed" },
+  ])("rejects unsafe or malformed layers %#", (invalid) => {
+    expect(() => validateSection("canvas", { ...board, layers: [invalid] })).toThrowError(AppError);
+  });
+  it("rejects ambiguous layer identities", () => {
+    expect(() => validateSection("canvas", { ...board, layers: [layer, layer] })).toThrowError(AppError);
   });
 });

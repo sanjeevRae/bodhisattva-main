@@ -1,3 +1,4 @@
+import { canvas } from "../lib/canvas";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { motion } from "motion/react";
@@ -184,9 +185,9 @@ export default function GiftShopPage() {
           return (
             <div className="bg-secondary border-b border-border py-20">
               <div className="max-w-screen-xl mx-auto px-6 lg:px-10">
-                <p className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
+                <p {...canvas(section, "eyebrow")} className="font-mono text-[0.6rem] tracking-[0.28em] uppercase text-muted-foreground mb-3">{section.config.eyebrow}</p>
                 <div className="flex items-end justify-between">
-                  <h1 className="font-display text-5xl md:text-6xl font-medium">{section.config.heading}</h1>
+                  <h1 {...canvas(section, "heading")} className="font-display text-5xl md:text-6xl font-medium">{section.config.heading}</h1>
                   <div className="flex items-center gap-2 ml-4">
                     <ShoppingBag size={17} className="text-accent" />
                     <span className="font-mono text-sm text-accent font-medium">{status === "full" ? cartCount : 0}</span>

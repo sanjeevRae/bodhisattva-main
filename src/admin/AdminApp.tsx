@@ -44,7 +44,7 @@ import {
   Ticket,
   Users as UsersIcon,
 } from "lucide-react";
-import { authApi, setUnauthorizedHandler, usersApi } from "./api";
+import { authApi, setUnauthorizedHandler } from "./api";
 import { confirmNavigation } from "./guard";
 import type { AuthLevel, MeUser } from "./types";
 import { Badge, Spinner, cx } from "./ui";
@@ -77,7 +77,7 @@ export type AuthStatus = "loading" | "anonymous" | AuthLevel;
 export interface AuthContextValue {
   status: AuthStatus;
   user: MeUser | null;
-  /** Effective permission set; null = unknown (roles fetch failed) → show everything, the server still enforces. */
+  /** Effective permission set; null until a full session is verified. */
   permissions: Set<string> | null;
   hasPermission: (permission: string) => boolean;
   applyLogin: (user: MeUser, authLevel: AuthLevel) => void;
@@ -100,32 +100,17 @@ function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const loadPermissions = useCallback(async (me: MeUser) => {
-    try {
-      const { items } = await usersApi.roles();
-      const granted = new Set<string>();
-      for (const role of items) {
-        if (me.roles.includes(role.code)) {
-          for (const permission of role.permissions) granted.add(permission);
-        }
-      }
-      setPermissions(granted);
-    } catch {
-      setPermissions(null);
-    }
-  }, []);
-
   const refresh = useCallback(async () => {
     try {
       const me = await authApi.me();
       setUser(me.user);
       setStatus(me.authLevel);
-      if (me.authLevel === "full") void loadPermissions(me.user);
+      setPermissions(new Set(me.permissions ?? []));
     } catch {
       setUser(null);
       setStatus("anonymous");
     }
-  }, [loadPermissions]);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -149,9 +134,10 @@ function AuthProvider({ children }: { children: ReactNode }) {
     (nextUser: MeUser, authLevel: AuthLevel) => {
       setUser(nextUser);
       setStatus(authLevel);
-      if (authLevel === "full") void loadPermissions(nextUser);
+      setPermissions(null);
+      if (authLevel === "full") void refresh();
     },
-    [loadPermissions],
+    [refresh],
   );
 
   const logout = useCallback(async () => {
@@ -167,7 +153,7 @@ function AuthProvider({ children }: { children: ReactNode }) {
   }, [navigate]);
 
   const hasPermission = useCallback(
-    (permission: string) => permissions === null || permissions.has(permission),
+    (permission: string) => permissions?.has(permission) ?? false,
     [permissions],
   );
 
@@ -232,7 +218,7 @@ function Shell() {
   //    canvas + inspector need the width); the user can expand it
   //    while editing, and leaving the editor drops the override and
   //    restores the preference.
-  const [preferenceCollapsed, setPreferenceCollapsed] = useState<boolean>(readSidebarPreference);
+  const [preferenceCollapsed, setPreferenceCollapsed] = useState<boolean>(() => window.innerWidth < 768 || readSidebarPreference());
   const [editorOverride, setEditorOverride] = useState<boolean | null>(null);
   useEffect(() => {
     setEditorOverride(null);
@@ -360,11 +346,11 @@ function Shell() {
             </>
           )}
         </header>
-        <main className="min-w-0 flex-1 px-6 py-6">
+        <main className="min-w-0 flex-1 px-3 py-4 sm:px-6 sm:py-6">
           <Routes>
             <Route index element={<Dashboard />} />
-            <Route path="pages" element={<PagesList />} />
-            <Route path="pages/:id/edit" element={<PageEditor />} />
+            <Route path="pages" element={hasPermission("cms.pages.read") ? <PagesList /> : <Navigate to="/admin" replace />} />
+            <Route path="pages/:id/edit" element={hasPermission("cms.pages.read") ? <PageEditor /> : <Navigate to="/admin" replace />} />
             <Route path="collections" element={<CollectionsScreen />} />
             <Route path="exhibitions" element={<ExhibitionsScreen />} />
             <Route path="news" element={<NewsScreen />} />

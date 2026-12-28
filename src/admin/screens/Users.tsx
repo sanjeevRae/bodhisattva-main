@@ -362,7 +362,10 @@ export default function UsersScreen() {
               await load();
             }}
             onError={setError}
-            onStepUpRequired={(retry) => setStepUpRetry({ run: retry })}
+            onStepUpRequired={(retry) => setStepUpRetry({
+              run: retry,
+              describe: (err) => `Could not send the invitation. ${errText(err)}`,
+            })}
           />
         )}
         {invitations === null ? (

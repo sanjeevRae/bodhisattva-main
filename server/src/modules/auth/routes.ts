@@ -28,7 +28,7 @@ export interface AuthRouterDeps {
 
 export function createAuthRouter(deps: AuthRouterDeps): Router {
   const service = createAuthService(deps);
-  const controller = createAuthController({ service, config: deps.config });
+  const controller = createAuthController({ service, db: deps.db, config: deps.config });
   const requireAuth = createRequireAuth(deps);
   const anyLevel = requireAuth({ allowLevels: ALL_AUTH_LEVELS });
 
