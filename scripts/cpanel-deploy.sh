@@ -49,7 +49,9 @@ npm install --prefix "$REPO_ROOT" --no-save --include=dev \
   @tailwindcss/oxide-linux-x64-gnu@4.1.12 \
   @rollup/rollup-linux-x64-gnu@4.62.4 \
   @esbuild/linux-x64@0.25.12
-npm --prefix "$REPO_ROOT" run build
+# cPanel deploy runs under tighter memory limits than Terminal; cap the
+# Node heap so rollup's Wasm parser can allocate (OOM learned 2026-12-28).
+NODE_OPTIONS="--max-old-space-size=768" npm --prefix "$REPO_ROOT" run build
 
 # Shared package.
 npm install --prefix "$REPO_ROOT/shared" --include=dev
