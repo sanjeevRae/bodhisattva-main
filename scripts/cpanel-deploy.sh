@@ -42,6 +42,13 @@ echo "npm: $(npm --version)"
 # Frontend (repository root). Plain npm install on this host always acts
 # on the Node app root, so always use --prefix for other folders.
 npm install --prefix "$REPO_ROOT" --include=dev
+# Windows-made lockfile lacks Linux native binaries; plain install prunes
+# them and vite build fails (learned live 2026-12-28). Restore them.
+npm install --prefix "$REPO_ROOT" --no-save --include=dev \
+  lightningcss-linux-x64-gnu@1.30.1 \
+  @tailwindcss/oxide-linux-x64-gnu@4.1.12 \
+  @rollup/rollup-linux-x64-gnu@4.62.4 \
+  @esbuild/linux-x64@0.25.12
 npm --prefix "$REPO_ROOT" run build
 
 # Shared package.

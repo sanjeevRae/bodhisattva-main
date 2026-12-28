@@ -24,3 +24,7 @@ docs/phase-8/drill/
 # cPanel runtime (uploads + Passenger restart)
 private-storage/
 server/tmp/
+
+# cPanel runtime noise
+cache/
+server/stderr.log
