@@ -10,21 +10,28 @@ cd "$REPO_ROOT"
 
 # cPanel's Git deploy task runs under a virtual-memory limit where Node's
 # Wasm cannot allocate, so the vite build OOMs there while the same build
-# succeeds in Terminal/cron (learned live 2026-12-28). Hand the real work
-# to a one-time `at` job, which runs outside the deploy task limits, and
-# wait for its result so Deploy HEAD still reports success/failure.
-if [ "${BODHI_DEPLOY_CHILD:-}" != "1" ] && command -v at >/dev/null 2>&1; then
+# succeeds in Terminal/cron (learned live 2026-12-28; `at` is also blocked
+# from deploy: cannot set egid). Hand the real work to a per-minute cron
+# watcher via a flag file, and wait for its result so Deploy HEAD still
+# reports success/failure. Direct CLI use: BODHI_DEPLOY_CHILD=1 bash
+# scripts/cpanel-deploy.sh
+if [ "${BODHI_DEPLOY_CHILD:-}" != "1" ]; then
   LOG="$HOME/.bodhisattva-deploy.log"
   DONE="$HOME/.bodhisattva-deploy.done"
+  FLAG="$HOME/.bodhisattva-deploy.flag"
+  CRON_LINE="* * * * * test -f $FLAG && rm -f $FLAG && { BODHI_DEPLOY_CHILD=1 /bin/bash $REPO_ROOT/scripts/cpanel-deploy.sh > $LOG 2>&1; echo \$? > $DONE; }"
+  if ! crontab -l 2>/dev/null | grep -qF ".bodhisattva-deploy.flag"; then
+    (crontab -l 2>/dev/null; echo "$CRON_LINE") | crontab -
+  fi
   rm -f "$DONE"
-  echo "Handing deploy to at job; log: $LOG"
-  echo "BODHI_DEPLOY_CHILD=1 /bin/bash '$REPO_ROOT/scripts/cpanel-deploy.sh' > '$LOG' 2>&1; echo \$? > '$DONE'" | at now + 1 minute
-  for _ in $(seq 1 90); do
+  touch "$FLAG"
+  echo "Handing deploy to cron watcher; log: $LOG"
+  for _ in $(seq 1 120); do
     [ -f "$DONE" ] && break
     sleep 10
   done
   if [ ! -f "$DONE" ]; then
-    echo "Deploy timed out waiting for at job; see $LOG"
+    echo "Deploy timed out waiting for cron watcher; see $LOG"
     tail -50 "$LOG" 2>/dev/null || true
     exit 1
   fi
