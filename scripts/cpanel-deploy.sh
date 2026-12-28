@@ -8,6 +8,30 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# cPanel's Git deploy task runs under a virtual-memory limit where Node's
+# Wasm cannot allocate, so the vite build OOMs there while the same build
+# succeeds in Terminal/cron (learned live 2026-12-28). Hand the real work
+# to a one-time `at` job, which runs outside the deploy task limits, and
+# wait for its result so Deploy HEAD still reports success/failure.
+if [ "${BODHI_DEPLOY_CHILD:-}" != "1" ] && command -v at >/dev/null 2>&1; then
+  LOG="$HOME/.bodhisattva-deploy.log"
+  DONE="$HOME/.bodhisattva-deploy.done"
+  rm -f "$DONE"
+  echo "Handing deploy to at job; log: $LOG"
+  echo "BODHI_DEPLOY_CHILD=1 /bin/bash '$REPO_ROOT/scripts/cpanel-deploy.sh' > '$LOG' 2>&1; echo \$? > '$DONE'" | at now + 1 minute
+  for _ in $(seq 1 90); do
+    [ -f "$DONE" ] && break
+    sleep 10
+  done
+  if [ ! -f "$DONE" ]; then
+    echo "Deploy timed out waiting for at job; see $LOG"
+    tail -50 "$LOG" 2>/dev/null || true
+    exit 1
+  fi
+  tail -100 "$LOG"
+  exit "$(cat "$DONE")"
+fi
+
 # Activate the cPanel Node virtualenv for this app if it exists.
 # App root is <repo>/server, so the venv lives under
 # ~/nodevenv/<repo-folder>/server/<node-version>/.
