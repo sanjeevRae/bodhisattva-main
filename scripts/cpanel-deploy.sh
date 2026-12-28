@@ -14,11 +14,27 @@ cd "$REPO_ROOT"
 REPO_NAME="$(basename "$REPO_ROOT")"
 for activate in "$HOME"/nodevenv/"$REPO_NAME"/server/*/bin/activate; do
   if [ -f "$activate" ]; then
+    # cPanel's activate script references CL_VIRTUAL_ENV unguarded, which
+    # aborts under set -u (learned live 2026-12-28).
+    export CL_VIRTUAL_ENV="${CL_VIRTUAL_ENV:-}"
+    set +u
     # shellcheck disable=SC1090
     source "$activate"
+    set -u
     break
   fi
 done
+
+# The nodevenv node wrapper can point at a missing /usr/bin/node on this
+# host; fall back to the real alt-nodejs binary when node does not run.
+if ! node --version >/dev/null 2>&1; then
+  for alt in /opt/alt/alt-nodejs22/root/usr/bin /opt/alt/alt-nodejs*/root/usr/bin; do
+    if [ -x "$alt/node" ]; then
+      export PATH="$alt:$PATH"
+      break
+    fi
+  done
+fi
 
 echo "Node: $(node --version)"
 echo "npm: $(npm --version)"
